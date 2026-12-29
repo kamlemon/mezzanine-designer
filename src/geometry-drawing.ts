@@ -1,4 +1,4 @@
-import { boundsOf, rowCorners, rowPoint, rowLength } from './geometry'
+import { boundsOf, groupStreets, rowCorners, rowPoint, rowLength, sectionNumber, streetAxis } from './geometry'
 import type { Bounds, Guide, PointM, RackRow } from './geometry'
 import { formatMetres } from './projects'
 import type { Floor } from './projects'
@@ -7,15 +7,32 @@ export type View = { x: number; y: number; ppm: number }
 export const toPixel = (view: View, p: PointM) => ({ x: view.x + p.x * view.ppm, y: view.y - p.y * view.ppm })
 export const toMetres = (view: View, p: PointM) => ({ x: (p.x - view.x) / view.ppm, y: (view.y - p.y) / view.ppm })
 
+export function streetLabels(rows: RackRow[], view: View) {
+  return [...groupStreets(rows)].flatMap(([id, pair]) => {
+    const axis = streetAxis(pair)
+    if (!axis || !pair[0].street) return []
+    const a = toPixel(view, axis.start), b = toPixel(view, axis.end)
+    const length = Math.hypot(b.x - a.x, b.y - a.y)
+    if (length < 16) return []
+    const dx = (b.x - a.x) / length * 16, dy = (b.y - a.y) / length * 16
+    const name = pair[0].street.name
+    const label = name.startsWith('Улица ') ? name : 'Улица ' + name
+    const width = Math.min(196, Math.max(62, label.length * 7 + 16))
+    const points = [{ x: a.x - dx, y: a.y - dy }, { x: b.x + dx, y: b.y + dy }]
+    const bottom = points[0].y >= points[1].y ? 0 : 1
+    return points.map((point, index) => ({ ...point, id, index, bottom: index === bottom, label, width, rowIds: pair.map(row => row.id) }))
+  })
+}
+
 type DrawingOptions = {
   floor: Floor; view: View; viewport: { width: number; height: number }; light: boolean
   visible: boolean[]; selected: ReadonlySet<string>; sectionId?: string
-  draft?: RackRow[]; preview?: RackRow; conflicts: ReadonlySet<string>; guides: Guide[]
+  draft?: RackRow[]; preview?: RackRow; streetPreview?: RackRow[]; conflicts: ReadonlySet<string>; guides: Guide[]
   marquee?: Bounds; measure: PointM[]; miniature: boolean
 }
 
 export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptions) {
-  const { floor, view, viewport, light, visible, selected, sectionId, conflicts, draft, preview, guides, marquee, measure, miniature } = options
+  const { floor, view, viewport, light, visible, selected, sectionId, conflicts, draft, preview, streetPreview, guides, marquee, measure, miniature } = options
   const p = (point: PointM) => toPixel(view, point)
   const edge = light ? '#485866' : '#8295a7'
   const dim = light ? '#506176' : '#9aabba'
@@ -99,8 +116,10 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     if (index >= 0) items[index] = preview
     else items.push(preview)
   }
+  const streetPreviewIds = new Set(streetPreview?.map(row => row.id))
+  if (streetPreview) items.push(...streetPreview)
   for (const row of items) {
-    const isPreview = preview?.id === row.id
+    const isPreview = preview?.id === row.id || streetPreviewIds.has(row.id)
     if (!isPreview && !visible[1]) continue
     const corners = rowCorners(row)
     const b = boundsOf(corners.map(p))
@@ -111,29 +130,43 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     const color = invalid ? danger : active ? accent : edge
     const fill = isPreview ? (light ? '#b77bd445' : '#ba7be73d') : (light ? '#a6b0bd44' : '#8d9da733')
     if (isPreview) c.setLineDash([6, 3])
-    polygon(corners, color, fill)
+    const hasGaps = row.sections.some(section => section.removed)
+    if (!hasGaps) polygon(corners, color, fill)
     c.setLineDash([])
     const sectionPixels = rowLength(row) * view.ppm / row.sections.length
-    if (sectionPixels >= 2.5 || active) {
+    if (sectionPixels >= 2.5 || active || hasGaps) {
       let start = 0
       row.sections.forEach((section, index) => {
         const end = start + section.lengthM
+        if (section.removed) { start = end; return }
+        if (hasGaps) polygon(rowCorners(row, start, end), color, fill)
         if (sectionId === section.id) polygon(rowCorners(row, start, end), accent, light ? '#a863c44a' : '#be71de66')
         if (index > 0) line(p(rowPoint(row, start, 0)), p(rowPoint(row, start, row.depthM)), color)
-        if (!miniature && section.lengthM * view.ppm >= 35 && row.depthM * view.ppm >= 15) {
+        if (!miniature && section.lengthM * view.ppm >= 15 && row.depthM * view.ppm >= 11) {
           const center = p(rowPoint(row, (start + end) / 2, row.depthM / 2))
-          text(String(index + 1), center.x, center.y, color, 9)
+          text(String(sectionNumber(row, index)), center.x, center.y, color, 9)
         }
         start = end
       })
     }
-    if (!miniature && (b.maxX - b.minX >= 30 || active)) {
+    if (!miniature && !row.street && (b.maxX - b.minX >= 30 || active)) {
       text(row.name.length > 26 ? row.name.slice(0, 25) + '…' : row.name, (b.minX + b.maxX) / 2, b.minY - 8, color, 11, true)
     }
-    if (active) {
+    if (active && !hasGaps) {
       c.fillStyle = color
       corners.map(p).forEach(handle => c.fillRect(handle.x - 2, handle.y - 2, 4, 4))
     }
+  }
+
+  if (visible[1] && !miniature) for (const label of streetLabels(items, view)) {
+    const active = label.rowIds.every(id => selected.has(id)) || label.rowIds.some(id => streetPreviewIds.has(id))
+    c.beginPath()
+    c.roundRect(label.x - label.width / 2, label.y - 11, label.width, 22, 4)
+    c.fillStyle = light ? (active ? '#f0d9fa' : '#f5f7fb') : (active ? '#493150' : '#20252e')
+    c.fill()
+    c.strokeStyle = active ? accent : dim
+    c.stroke()
+    text(label.label.length > 25 ? label.label.slice(0, 24) + '…' : label.label, label.x, label.y, active ? accent : dim)
   }
 
   const guideRow = preview ?? draft?.[0]

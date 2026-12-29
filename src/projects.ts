@@ -1,4 +1,4 @@
-import { isMillimetre, maxSectionsPerRow, rowLength, rowWithin, validDimension } from './geometry'
+import { groupStreets, isMillimetre, rowPoint, maxSectionsPerRow, rowLength, rowWithin, validDimension } from './geometry'
 import type { RackRow } from './geometry'
 
 export { validDimension } from './geometry'
@@ -71,13 +71,13 @@ function asText(value: unknown, limit: number) {
   return value.trim()
 }
 
-export const projectFile = (warehouse: Warehouse) => JSON.stringify({ version: 3, warehouse }, null, 2)
+export const projectFile = (warehouse: Warehouse) => JSON.stringify({ version: 4, warehouse }, null, 2)
 
 export function parseProjectFile(contents: string): Warehouse {
   let payload: Record<string, unknown>
   try { payload = asRecord(JSON.parse(contents)) }
   catch { throw new Error('Выберите корректный файл проекта JSON.') }
-  if (payload.version !== 1 && payload.version !== 2 && payload.version !== 3) throw new Error('Версия файла проекта не поддерживается.')
+  if (payload.version !== 1 && payload.version !== 2 && payload.version !== 3 && payload.version !== 4) throw new Error('Версия файла проекта не поддерживается.')
   return parseWarehouse(payload.warehouse, payload.version)
 }
 
@@ -85,7 +85,7 @@ function fromLegacyMillimetres(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value / 1000 : NaN
 }
 
-function parseWarehouse(value: unknown, version: 1 | 2 | 3): Warehouse {
+function parseWarehouse(value: unknown, version: 1 | 2 | 3 | 4): Warehouse {
   const source = asRecord(value)
   const ids = new Set<string>()
   function id(value: unknown) {
@@ -106,7 +106,7 @@ function parseWarehouse(value: unknown, version: 1 | 2 | 3): Warehouse {
       const widthM = version === 1 ? fromLegacyMillimetres(floor.widthMm) : floor.widthM
       const { kind } = layout
       if (!validDimension(lengthM) || !validDimension(widthM)) throw new Error('У этажа неверные размеры.')
-      if (kind !== 'demo' && (version === 3 ? kind !== 'geometry' : kind !== 'empty')) throw new Error('Неизвестный тип планировки.')
+      if (kind !== 'demo' && (version >= 3 ? kind !== 'geometry' : kind !== 'empty')) throw new Error('Неизвестный тип планировки.')
       if (kind === 'demo' && (lengthM !== defaultDimensions.lengthM || widthM !== defaultDimensions.widthM)) {
         throw new Error('Размеры демонстрационной планировки не совпадают с шаблоном.')
       }
@@ -125,12 +125,34 @@ function parseWarehouse(value: unknown, version: 1 | 2 | 3): Warehouse {
         const sections = items.map(value => {
           const section = asRecord(value)
           if (!validDimension(section.lengthM)) throw new Error('У секции неверная длина.')
-          return { id: id(section.id), lengthM: section.lengthM }
+          if (section.removed !== undefined && section.removed !== true) throw new Error('Некорректное состояние секции.')
+          return { id: id(section.id), lengthM: section.lengthM, ...(section.removed === true ? { removed: true as const } : {}) }
         })
         const result: RackRow = { id: rowId, name: asText(row.name, 100), xM, yM, depthM, angle, sections }
+        if (row.street !== undefined) {
+          const street = asRecord(row.street)
+          const { side, odd, gapM, betweenM } = street
+          if ((side !== 'left' && side !== 'right') || typeof odd !== 'boolean' || !validDimension(gapM) ||
+            !isMillimetre(betweenM) || betweenM < 0 || betweenM > 1_000_000) throw new Error('У улицы неверные параметры.')
+          result.street = { id: asText(street.id, 96), name: asText(street.name, 100), side, odd, gapM, betweenM }
+        }
         if (!validDimension(rowLength(result)) || !rowWithin(result, lengthM, widthM)) throw new Error('Ряд выходит за границы этажа.')
         return result
       })
+      for (const [streetId, pair] of groupStreets(rows)) {
+        id(streetId)
+        const [a, b] = pair
+        if (pair.length !== 2 || !a.street || !b.street || a.street.side === b.street.side || a.street.odd === b.street.odd ||
+          a.angle !== b.angle || a.street.name !== b.street.name || a.street.gapM !== b.street.gapM || a.street.betweenM !== b.street.betweenM) {
+          throw new Error('Улица должна содержать два согласованных ряда.')
+        }
+        const left = a.street.side === 'left' ? a : b
+        const right = left === a ? b : a
+        const opposite = rowPoint(left, 0, -(left.street!.gapM + right.depthM))
+        if (Math.abs(opposite.x - right.xM) > .0011 || Math.abs(opposite.y - right.yM) > .0011) {
+          throw new Error('Ряды улицы должны располагаться напротив друг друга.')
+        }
+      }
       return {
         id: floorId, name: asText(floor.name, 100), lengthM, widthM,
         layout: kind === 'demo' ? { kind, origin: floorOrigin } : { kind: 'geometry', origin: floorOrigin, rows },
@@ -166,6 +188,6 @@ export function migrateWorkspace(value: unknown): Workspace {
 export function warehouseIds(warehouse: Warehouse) {
   return [warehouse.id, ...warehouse.blocks.flatMap(block => [block.id, ...block.floors.flatMap(floor => [
     floor.id,
-    ...(floor.layout.kind === 'geometry' ? floor.layout.rows.flatMap(row => [row.id, ...row.sections.map(section => section.id)]) : []),
+    ...(floor.layout.kind === 'geometry' ? floor.layout.rows.flatMap(row => [row.id, ...(row.street && row.street.side === 'left' ? [row.street.id] : []), ...row.sections.map(section => section.id)]) : []),
   ])])]
 }

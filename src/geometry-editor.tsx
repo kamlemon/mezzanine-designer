@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Copy, Crosshair, Focus, Grid2X2, Hand, Layers3, Magnet, Maximize, Minus, Moon, MousePointer2, Plus, Redo2, Ruler, Scan, Sun, Trash2, Undo2, X } from 'lucide-react'
+import { Copy, Crosshair, Eye, Focus, Grid2X2, Hand, Layers3, Magnet, Maximize, Minus, Moon, MousePointer2, Plus, Redo2, Ruler, Scan, Sun, Trash2, Undo2, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { GeometryCanvas, initialCamera, limitedZoom } from './geometry-canvas'
 import type { GeometryTool } from './geometry-canvas'
-import { boundsOf, isMillimetre, parseMetres, roundM, rowConflicts, rowCorners, rowLength, rowWithin, validDimension } from './geometry'
+import { groupStreets, isMillimetre, parseMetres, roundM, rowConflicts, rowLength, rowWithin, sectionNumber, validDimension } from './geometry'
 import type { RackRow, RowRectangle } from './geometry'
 import { areaM2, findFloor, formatMetres, newId } from './projects'
 import type { Floor, Workspace } from './projects'
 import type { WorkspaceChange } from './project-storage'
 import { draftFromPlan, planRow, RowDraftPanel, startRowDraft } from './row-draft'
 import type { RowDraft } from './row-draft'
+import { StreetDraftPanel, streetRows } from './street-draft'
+import type { StreetDraft } from './street-draft'
 
 export const geometryLayers = [
   { index: 0, name: 'Оси и размеры' },
@@ -33,7 +35,7 @@ type EditorProps = {
   floor: Floor; blockName: string; showInspector: boolean; light: boolean; grid: boolean; visible: boolean[]
   toggleLight: () => void; toggleGrid: () => void; showRows: () => void; showInspectorPanel: () => void
   change: (update: WorkspaceChange) => Promise<Workspace>
-  exported: boolean
+  exported: boolean; viewing: boolean; setViewing: (viewing: boolean) => void
 }
 type Selection = { ids: string[]; section?: string }
 type Operation = { before: RackRow[]; after: RackRow[] }
@@ -42,13 +44,15 @@ function equalRows(left: RackRow[], right: RackRow[]) {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
-export function GeometryEditor({ floor, blockName, showInspector, light, grid, visible, toggleLight, toggleGrid, showRows, showInspectorPanel, change, exported }: EditorProps) {
+export function GeometryEditor({ floor, blockName, showInspector, light, grid, visible, toggleLight, toggleGrid, showRows, showInspectorPanel, change, exported, viewing, setViewing }: EditorProps) {
   const rows = floor.layout.kind === 'geometry' ? floor.layout.rows : []
   const [camera, setCamera] = useState(initialCamera)
   const [tool, setTool] = useState<GeometryTool>('select')
   const [snap, setSnap] = useState(true)
   const [selection, setSelection] = useState<Selection>({ ids: [] })
   const [edit, setEdit] = useState<RowDraft>()
+  const [streetDraft, setStreetDraft] = useState<StreetDraft>()
+  const drafting = Boolean(edit || streetDraft)
   const [history, setHistory] = useState<{ past: Operation[]; future: Operation[] }>({ past: [], future: [] })
   const [busy, setBusy] = useState(false)
   const saving = useRef(false)
@@ -58,11 +62,18 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
   const selected = useMemo(() => new Set(selection.ids), [selection.ids])
   const conflicts = useMemo(() => rowConflicts(rows), [rows])
   const current = selectedRows.length === 1 ? selectedRows[0] : undefined
-  const section = current?.sections.find(item => item.id === selection.section)
+  const section = current?.sections.find(item => item.id === selection.section && !item.removed)
   const last = history.past.at(-1), next = history.future[0]
   const canUndo = Boolean(last && equalRows(last.after, rows))
   const canRedo = Boolean(next && equalRows(next.before, rows))
-  const totalSections = rows.reduce((sum, row) => sum + row.sections.length, 0)
+  const totalSections = rows.reduce((sum, row) => sum + row.sections.filter(item => !item.removed).length, 0)
+  const streets = useMemo(() => groupStreets(rows), [rows])
+  const selectedStreet = selectedRows.length === 2 && selectedRows[0].street?.id === selectedRows[1].street?.id ? selectedRows[0].street : undefined
+  const streetPreview = useMemo(() => {
+    if (!streetDraft) return undefined
+    let index = 0
+    try { return streetRows(streetDraft, rows, () => 'preview:' + index++) } catch { return undefined }
+  }, [streetDraft, rows])
 
   const preview = useMemo(() => {
     if (!edit) return undefined
@@ -70,7 +81,7 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
   }, [edit, floor, rows])
 
   useEffect(() => {
-    if (!showInspector) { setEdit(undefined); setTool('select') }
+    if (!showInspector) { setEdit(undefined); setStreetDraft(undefined); setTool('select') }
   }, [showInspector])
 
   function select(ids: string[], sectionId?: string) {
@@ -121,8 +132,9 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
   }
 
   function begin(options: { mode: RowDraft['mode']; row?: RackRow }) {
-    if (busy) return
+    if (busy || viewing) return
     setError('')
+    setStreetDraft(undefined)
     setEdit(startRowDraft(floor, rows, options.mode, options.row))
     setTool(options.mode === 'create' ? 'rectangle' : 'select')
     showRows()
@@ -131,33 +143,80 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
 
   function cancelEdit() {
     if (busy) return
-    setEdit(undefined); setError(''); setTool('select')
+    setEdit(undefined); setStreetDraft(undefined); setError(''); setTool('select')
   }
 
   function updateDraft(patch: Partial<RowRectangle>, done: boolean) {
     if (busy) return
-    setEdit(current => current && draftFromPlan(current, patch))
+    if (streetDraft) {
+      setStreetDraft(current => current && {
+        ...current, neighbour: '',
+        x: patch.xM === undefined ? current.x : formatMetres(patch.xM, false),
+        y: patch.yM === undefined ? current.y : formatMetres(patch.yM, false),
+      })
+    } else setEdit(current => current && draftFromPlan(current, patch))
     setError('')
     if (done) setTool('select')
   }
 
+  function beginStreet() {
+    if (busy || viewing) return
+    const previous = [...streets.entries()].at(-1)
+    let number = streets.size + 1
+    const names = new Set(rows.flatMap(row => row.street ? [row.street.name] : []))
+    while (names.has('Улица ' + String(number).padStart(2, '0'))) number++
+    const unit = Math.min(1.2, floor.widthM / 5)
+    setEdit(undefined); setError(''); setTool('select')
+    setStreetDraft({
+      id: newId(), name: 'Улица ' + String(number).padStart(2, '0'), x: formatMetres(floor.lengthM / 3, false),
+      y: formatMetres(floor.widthM / 6, false), angle: '90', count: '8', width: formatMetres(unit, false),
+      depth: '1', gap: '3', between: formatMetres(previous?.[1][0].street?.betweenM ?? 1, false), parity: 'left', neighbour: previous?.[0] ?? '', direction: 'right',
+    })
+    showRows(); showInspectorPanel()
+  }
+
+  async function submitStreet() {
+    if (!streetDraft || busy || viewing) return
+    let pair: RackRow[]
+    try { pair = streetRows(streetDraft, rows, newId) }
+    catch (failure) { setError(failure instanceof Error ? failure.message : 'Проверьте параметры улицы.'); return }
+    if (rows.some(row => row.street?.name.toLowerCase() === streetDraft.name.trim().toLowerCase())) {
+      setError('Улица с таким номером или названием уже существует.'); return
+    }
+    if (!await commit([...rows, ...pair])) return
+    setStreetDraft(undefined); setTool('select'); select(pair.map(row => row.id))
+  }
+
+  function toggleViewing() {
+    if (busy) return
+    cancelEdit()
+    setViewing(!viewing); setTool(viewing ? 'select' : 'pan'); select([])
+  }
+
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return
+      if (document.querySelector('dialog[open]') || event.target instanceof HTMLElement && event.target.closest('.floor-rename')) return
       const key = event.key.toLowerCase()
-      if (key === 'escape' && edit) { event.preventDefault(); cancelEdit(); return }
-      if (event.target instanceof HTMLElement && (event.target.matches('input, textarea, select') || event.target.isContentEditable)) return
-      if ((event.ctrlKey || event.metaKey) && key === 'z') {
-        event.preventDefault()
-        if (!edit) void (event.shiftKey ? redo() : undo())
+      if (key === 'escape' && drafting) { event.preventDefault(); cancelEdit(); return }
+      const textInput = event.target instanceof HTMLElement &&
+        (event.target.matches('input, textarea, select') || event.target.isContentEditable)
+      const undoKey = event.code === 'KeyZ' || key === 'z'
+      const redoKey = event.code === 'KeyY' || key === 'y'
+      if ((event.ctrlKey || event.metaKey) && (undoKey || redoKey)) {
+        if (textInput && drafting) return
+        if (!viewing && !drafting) {
+          event.preventDefault()
+          void (redoKey || event.shiftKey ? redo() : undo())
+        }
         return
       }
-      if (event.ctrlKey || event.metaKey || event.altKey) return
+      if (textInput || event.ctrlKey || event.metaKey || event.altKey) return
+      if (key === 'delete' && !viewing && !drafting && section) { event.preventDefault(); void removeSection(); return }
       const item = toolItems.find(item => item.key.toLowerCase() === key)
-      if (item) setTool(item.value)
+      if (item && (!viewing || item.value === 'pan' || item.value === 'measure')) setTool(item.value)
       if (key === '0') setCamera(initialCamera)
-      if (key === 'escape') { select([]); setTool('select'); setError('') }
-      if (key === 'n' && !edit) begin({ mode: 'create' })
+      if (key === 'escape') { select([]); setTool(viewing ? 'pan' : 'select'); setError('') }
+      if (key === 'n' && !drafting && !viewing) beginStreet()
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
@@ -204,24 +263,32 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
       sections[sectionIndex - 1] = { ...previous, lengthM: previousLength }
     }
     const updated = { ...current, sections }
-    await commit(rows.map(row => row.id === updated.id ? updated : row))
+    if (await commit(rows.map(row => row.id === updated.id ? updated : row)) && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
+  }
+
+  async function removeSection() {
+    if (!current || !section || viewing || busy) return
+    const updated: RackRow = { ...current, sections: current.sections.map(item => item.id === section.id ? { ...item, removed: true } : item) }
+    if (await commit(rows.map(row => row.id === updated.id ? updated : row))) select([current.id])
   }
 
   async function remove() {
-    if (!selectedRows.length || !window.confirm('Удалить выбранные ряды и их секции?')) return
-    if (await commit(rows.filter(row => !selected.has(row.id)))) select([])
+    if (!selectedRows.length || viewing || !window.confirm(selectedStreet ? 'Удалить эту улицу и оба её ряда?' : 'Удалить выбранные ряды и их секции?')) return
+    const streetIds = new Set(selectedRows.flatMap(row => row.street ? [row.street.id] : []))
+    if (await commit(rows.filter(row => !selected.has(row.id) && !(row.street && streetIds.has(row.street.id))))) select([])
   }
 
   const sectionIndex = current && section ? current.sections.indexOf(section) : -1
   const sectionOffset = current && sectionIndex > 0
     ? roundM(current.sections.slice(0, sectionIndex).reduce((sum, item) => sum + item.lengthM, 0)) : 0
-  const bounds = current && boundsOf(rowCorners(current))
   return <>
     <section className={'workspace ' + (light ? 'light-workspace' : '')} aria-label="Область чертежа">
       <GeometryCanvas floor={floor} light={light} grid={grid} visible={visible} camera={camera} setCamera={setCamera}
         tool={tool} snap={snap} selected={selected} sectionId={section?.id} conflicts={conflicts}
-        editing={Boolean(edit)} preview={preview} updateDraft={updateDraft}
-        select={select} move={moved => {
+        editing={drafting} preview={preview} streetPreview={streetPreview} updateDraft={updateDraft}
+        select={select} move={viewing ? undefined : moved => {
           const replacements = new Map(moved.map(row => [row.id, row]))
           void commit(rows.map(row => replacements.get(row.id) ?? row))
         }}/>
@@ -231,25 +298,31 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
         <p>{formatMetres(floor.lengthM)} × {formatMetres(floor.widthM)} м · {areaM2(floor).toLocaleString('ru', { maximumFractionDigits: 6 })} м²</p>
       </div>
       <div className="canvas-actions geometry-actions">
-        <div className="cluster">
-          <ToolButton icon={Undo2} label="Отменить (Ctrl+Z)" action={() => void undo()} disabled={busy || Boolean(edit) || !canUndo}/>
-          <ToolButton icon={Redo2} label="Повторить (Ctrl+Shift+Z)" action={() => void redo()} disabled={busy || Boolean(edit) || !canRedo}/>
-        </div>
+        <div className="cluster"><button type="button" className="geometry-mode" aria-pressed={viewing} onClick={toggleViewing} disabled={busy}>
+          <Eye size={14}/> {viewing ? 'К редактированию' : 'Режим просмотра'}
+        </button></div>
+        {!viewing && <div className="cluster">
+          <ToolButton icon={Undo2} label="Отменить (Ctrl+Z)" action={() => void undo()} disabled={busy || drafting || !canUndo}/>
+          <ToolButton icon={Redo2} label="Повторить (Ctrl+Shift+Z)" action={() => void redo()} disabled={busy || drafting || !canRedo}/>
+        </div>}
         <div className="cluster">
           <ToolButton icon={Grid2X2} label="Координатная сетка" active={grid} action={toggleGrid}/>
           <ToolButton icon={light ? Moon : Sun} label="Тема чертежа" action={toggleLight}/>
         </div>
       </div>
       <div className="cluster floating geometry-tools" aria-label="Инструменты">
-        {toolItems.map(item => <ToolButton key={item.value} icon={item.icon} label={item.label + ' (' + item.key + ')'} active={tool === item.value} action={() => setTool(item.value)}/>)}
+        {toolItems.filter(item => !viewing || item.value === 'pan' || item.value === 'measure').map(item => <ToolButton key={item.value} icon={item.icon} label={item.label + ' (' + item.key + ')'} active={tool === item.value} action={() => setTool(item.value)}/>)}
         <span className="divider"/>
-        <ToolButton icon={Magnet} label="Геометрическая привязка" active={snap} action={() => setSnap(!snap)}/>
+        {!viewing && <ToolButton icon={Magnet} label="Геометрическая привязка" active={snap} action={() => setSnap(!snap)}/>}
         <ToolButton icon={Focus} label="Вписать чертёж (0)" action={() => setCamera(initialCamera)}/>
-        <span className="divider"/>
-        <button className="geometry-add" onClick={() => begin({ mode: 'create' })} disabled={Boolean(edit) || busy} title="Новый ряд (N)"><Plus size={16}/> <span>Ряд</span></button>
+        {!viewing && <>
+          <span className="divider"/>
+          <button className="geometry-add" onClick={beginStreet} disabled={drafting || busy} title="Новая улица (N)"><Plus size={16}/> <span>Улица</span></button>
+          <button className="geometry-legacy" onClick={() => begin({ mode: 'create' })} disabled={drafting || busy} title="Отдельный ряд">Ряд</button>
+        </>}
       </div>
       <div className="canvas-footer">
-        <span>ПЛАН СВЕРХУ · {rows.length} РЯД. · {totalSections} СЕКЦ.</span>
+        <span>ПЛАН СВЕРХУ · {streets.size > 0 && streets.size + ' УЛ. · '}{rows.length} РЯД. · {totalSections} СЕКЦ.</span>
         <div className="cluster zoom">
           <ToolButton icon={Minus} label="Уменьшить" action={() => setCamera({ ...camera, zoom: limitedZoom(camera.zoom / 1.15) })}/>
           <button className="percentage" onClick={() => setCamera(initialCamera)} title="Сбросить масштаб">{Math.round(camera.zoom * 100)}%</button>
@@ -258,53 +331,55 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
           <ToolButton icon={Maximize} label="Показать целиком" action={() => setCamera(initialCamera)}/>
         </div>
       </div>
-      {(error && !edit) || exported || tool !== 'select' && tool !== 'pan' ? <div className={'toast geometry-toast' + (error && !edit ? ' geometry-error' : '')} role={error && !edit ? 'alert' : 'status'}>
-        {error && !edit ? <>{error}<ToolButton icon={X} label="Закрыть сообщение" action={() => setError('')}/></> : exported ? 'Чертёж экспортирован' :
+      {(error && !drafting) || exported || tool !== 'select' && tool !== 'pan' ? <div className={'toast geometry-toast' + (error && !drafting ? ' geometry-error' : '')} role={error && !drafting ? 'alert' : 'status'}>
+        {error && !drafting ? <>{error}<ToolButton icon={X} label="Закрыть сообщение" action={() => setError('')}/></> : exported ? 'Чертёж экспортирован' :
           tool === 'rectangle' ? 'Протяните между противоположными углами ряда' : tool === 'angled' ?
-          'Три точки: начало, конец продольной стороны и глубина' : tool === 'place' ? 'Укажите начало ряда на плане' : tool === 'box' ? 'Протяните рамку вокруг рядов' : 'Выберите две точки на плане'}
+          'Три точки: начало, конец продольной стороны и глубина' : tool === 'place' ? streetDraft ? 'Укажите начало оси улицы' : 'Укажите начало ряда на плане' : tool === 'box' ? 'Протяните рамку вокруг рядов' : 'Выберите две точки на плане'}
       </div> : null}
     </section>
-    {edit ? <RowDraftPanel draft={edit} rows={rows} preview={preview} busy={busy} error={error} activeTool={tool}
+    {streetDraft ? <StreetDraftPanel draft={streetDraft} rows={rows} preview={streetPreview} busy={busy} error={error}
+      onChange={draft => { setStreetDraft(draft); setError('') }} close={cancelEdit} save={() => void submitStreet()}
+      pick={() => setTool('place')}/>
+    : edit ? <RowDraftPanel draft={edit} rows={rows} preview={preview} busy={busy} error={error} activeTool={tool}
       change={draft => { setEdit(draft); setError('') }} close={cancelEdit} save={() => void submit()}
       sketch={next => { setError(''); setTool(current => current === next ? 'select' : next) }}/>
     : showInspector && <aside className="inspector geometry-inspector">
       <div className="panel-title">Свойства <Crosshair size={15}/></div>
       <div className="inspector-object"><div className="object-icon"><Layers3 size={19}/></div><div>
-        <strong>{current?.name ?? (selectedRows.length ? 'Выбрано рядов: ' + selectedRows.length : floor.name)}</strong>
-        <small>{current ? 'Предварительный ряд' : selectedRows.length ? 'Множественное выделение' : 'План мезонина'}</small>
+        <strong>{selectedStreet?.name ?? current?.name ?? (selectedRows.length ? 'Выбрано рядов: ' + selectedRows.length : floor.name)}</strong>
+        <small>{selectedStreet ? 'Два ряда' : current?.street && section ? current.street.name + ' · Стеллаж ' + sectionNumber(current, sectionIndex) : current ? 'Предварительный ряд' : selectedRows.length ? 'Множественное выделение' : 'План мезонина'}</small>
       </div></div>
-      {current && bounds && <div className="properties geometry-properties">
-        <h2>Габариты и положение</h2>
-        <dl>
-          <dt>Координаты X / Y</dt><dd>{formatMetres(current.xM)} / {formatMetres(current.yM)} м</dd>
-          <dt>Длина × глубина</dt><dd>{formatMetres(rowLength(current))} × {formatMetres(current.depthM)} м</dd>
-          <dt>Поворот</dt><dd>{formatMetres(current.angle)}°</dd>
-          <dt>Отступы слева / снизу</dt><dd>{formatMetres(Math.max(0, bounds.minX))} / {formatMetres(Math.max(0, bounds.minY))} м</dd>
-          <dt>Отступы справа / сверху</dt><dd>{formatMetres(Math.max(0, floor.lengthM - bounds.maxX))} / {formatMetres(Math.max(0, floor.widthM - bounds.maxY))} м</dd>
-        </dl>
+      {selectedStreet && <div className="properties"><h2>Стеллажи · {selectedRows.reduce((count, row) => count + row.sections.filter(item => !item.removed).length, 0)}</h2></div>}
+      {current && !current.street && !viewing && <div className="properties geometry-properties">
         <button className="outline" disabled={busy} onClick={() => begin({ mode: 'edit', row: current })}>Изменить ряд</button>
         <button className="outline" disabled={busy} onClick={() => begin({ mode: 'copy', row: current })}><Copy size={14}/> Копировать ряд</button>
       </div>}
       {current && <div className="properties geometry-properties">
-        <h2>Секции · {current.sections.length}</h2>
+        <h2>Секции · {current.sections.filter(item => !item.removed).length}</h2>
         <label className="geometry-field">Выбрать секцию
           <select aria-label="Секция" value={section?.id ?? ''} onChange={event => select([current.id], event.currentTarget.value)}>
             <option value="">Весь ряд</option>
-            {current.sections.map((item, index) => <option value={item.id} key={item.id}>Секция {index + 1} · {formatMetres(item.lengthM)} м</option>)}
+            {current.sections.map((item, index) => !item.removed && <option value={item.id} key={item.id}>{current.street ? 'Стеллаж' : 'Секция'} {sectionNumber(current, index)} · {formatMetres(item.lengthM)} м</option>)}
           </select>
         </label>
-        {section && <form className="geometry-field" key={section.id + ':' + section.lengthM + ':' + sectionOffset} onSubmit={updateSection}>
+        {section && !viewing && <button className="outline danger" disabled={busy} onClick={() => void removeSection()}>
+          <Trash2 size={14}/> Удалить стеллаж {sectionNumber(current, sectionIndex)}
+        </button>}
+        {section && !current.street && !viewing && <form className="geometry-field" key={section.id + ':' + section.lengthM + ':' + sectionOffset} onSubmit={updateSection}>
           <div className="section-offset">Секция {sectionIndex + 1} · начало {formatMetres(sectionOffset)} м от начала ряда</div>
           <label className="geometry-field">Длина секции, м<input name="length" inputMode="decimal" defaultValue={formatMetres(section.lengthM, false)} required/></label>
           {sectionIndex > 0 && <label className="geometry-field" title="Изменяет длину предыдущей секции">Начало секции, м<input name="offset" inputMode="decimal" defaultValue={formatMetres(sectionOffset, false)} required/></label>}
           <button className="outline" disabled={busy}>Применить параметры секции</button>
         </form>}
       </div>}
-      {selectedRows.length ? <div className="properties"><button className="outline danger" disabled={busy} onClick={() => void remove()}><Trash2 size={14}/> {selectedRows.length > 1 ? 'Удалить выбранные ряды' : 'Удалить ряд'}</button></div> :
-        <div className="properties">
-          <h2>Стеллажные ряды · {rows.length}</h2>
-          {rows.length ? <div className="geometry-row-list">{rows.map(row => <button key={row.id} className="layer" onClick={() => { showRows(); select([row.id]) }}>{row.name}<small>{row.sections.length} секц.</small></button>)}</div> :
-            <button className="outline" onClick={() => begin({ mode: 'create' })}><Plus size={14}/> Новый ряд</button>}
+      {!viewing && selectedRows.length > 0 && !section && (!current?.street || selectedStreet) && <div className="properties"><button className="outline danger" disabled={busy} onClick={() => void remove()}><Trash2 size={14}/> {selectedStreet ? 'Удалить улицу' : selectedRows.length > 1 ? 'Удалить выбранные ряды' : 'Удалить ряд'}</button></div>}
+      {!selectedRows.length && <div className="properties">
+          {!viewing && <button className="outline" disabled={busy} onClick={beginStreet}><Plus size={14}/> Новая улица</button>}
+          {streets.size > 0 && <div className="geometry-row-list">{[...streets].map(([id, pair]) =>
+            <button type="button" className="layer" key={id} onClick={() => { showRows(); select(pair.map(row => row.id)) }}>{pair[0].street?.name}</button>)}</div>}
+          <h2>Отдельные ряды · {rows.filter(row => !row.street).length}</h2>
+          {rows.some(row => !row.street) ? <div className="geometry-row-list">{rows.filter(row => !row.street).map(row => <button key={row.id} className="layer" onClick={() => { showRows(); select([row.id]) }}>{row.name}<small>{row.sections.filter(section => !section.removed).length} секц.</small></button>)}</div> :
+            !viewing && <button className="outline" onClick={() => begin({ mode: 'create' })}><Plus size={14}/> Новый ряд</button>}
         </div>}
       {conflicts.size > 0 && <div className="properties geometry-warnings"><h2>Пересечения · {conflicts.size} ряд.</h2>{rows.filter(row => conflicts.has(row.id)).map(row =>
         <button key={row.id} className="layer" onClick={() => { showRows(); select([row.id]); setCamera(initialCamera) }}>{row.name}</button>)}</div>}

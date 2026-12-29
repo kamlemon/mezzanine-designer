@@ -93,7 +93,7 @@ test('project JSON restores data and rejects duplicate or malformed imports', as
   expect(file.suggestedFilename()).toBe('EX-01.json')
   const path = await file.path()
   const exported = JSON.parse(await readFile(path, 'utf8'))
-  expect(exported.version).toBe(3)
+  expect(exported.version).toBe(4)
   expect(exported.warehouse.blocks[0].floors[0]).toMatchObject({ lengthM: 12.345, widthM: 25.8 })
   expect(exported.warehouse.blocks[0].floors[0]).not.toHaveProperty('lengthMm')
 
@@ -201,7 +201,7 @@ test('imports the old JSON format, then exports the same project in metres', asy
   await page.getByRole('button', { name: 'Экспорт JSON' }).click()
   const exported = JSON.parse(await readFile(await (await pending).path(), 'utf8'))
   expect(exported).toMatchObject({
-    version: 3, warehouse: { id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
+    version: 4, warehouse: { id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
       floors: [{ id: 'legacy-floor', lengthM: 12.345, widthM: 25.8 }],
     }] },
   })

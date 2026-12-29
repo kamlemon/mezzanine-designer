@@ -1,7 +1,8 @@
 export type PointM = { x: number; y: number }
 export type Bounds = { minX: number; minY: number; maxX: number; maxY: number }
-export type Section = { id: string; lengthM: number }
-export type RackRow = { id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[] }
+export type Section = { id: string; lengthM: number; removed?: true }
+export type StreetSide = { id: string; name: string; side: 'left' | 'right'; odd: boolean; gapM: number; betweenM: number }
+export type RackRow = { id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide }
 
 export const maxSectionsPerRow = 5000
 export const roundM = (value: number) => Math.round(value * 1000) / 1000
@@ -32,10 +33,11 @@ export function distributeSections(lengthM: number, count: number, existing: Sec
   return Array.from({ length: count }, (_, i) => ({
     id: existing[i]?.id ?? newId(),
     lengthM: (base + (i < remainder ? 1 : 0)) / 1000,
+    ...(existing[i]?.removed ? { removed: true as const } : {}),
   }))
 }
 
-export function rowPoint(row: RackRow, along: number, across: number): PointM {
+export function rowPoint(row: Pick<RackRow, 'xM' | 'yM' | 'angle'>, along: number, across: number): PointM {
   const angle = row.angle * Math.PI / 180
   return { x: row.xM + along * Math.cos(angle) - across * Math.sin(angle), y: row.yM + along * Math.sin(angle) + across * Math.cos(angle) }
 }
@@ -68,10 +70,11 @@ export function hitRow(row: RackRow, point: PointM) {
   const across = -dx * Math.sin(angle) + dy * Math.cos(angle)
   if (along < 0 || along > rowLength(row) || across < 0 || across > row.depthM) return undefined
   let end = 0
-  return row.sections.find(section => {
+  const section = row.sections.find(section => {
     end = roundM(end + section.lengthM)
     return along <= end
   })
+  return section?.removed ? undefined : section
 }
 
 export function rectanglesOverlap(a: PointM[], b: PointM[]) {
@@ -89,16 +92,29 @@ export function rectanglesOverlap(a: PointM[], b: PointM[]) {
 
 export function rowConflicts(rows: RackRow[]) {
   const conflicts = new Set<string>()
-  const entries = rows.map(row => {
-    const corners = rowCorners(row)
-    return { row, corners, bounds: boundsOf(corners) }
+  const entries = rows.flatMap(row => {
+    const spans: { from: number; to: number }[] = []
+    let offset = 0
+    for (const section of row.sections) {
+      const end = roundM(offset + section.lengthM)
+      if (!section.removed) {
+        const previous = spans.at(-1)
+        if (previous?.to === offset) previous.to = end
+        else spans.push({ from: offset, to: end })
+      }
+      offset = end
+    }
+    return spans.map(span => {
+      const corners = rowCorners(row, span.from, span.to)
+      return { row, corners, bounds: boundsOf(corners) }
+    })
   }).sort((a, b) => a.bounds.minX - b.bounds.minX)
   for (let i = 0; i < entries.length; i++) {
     const a = entries[i]
     for (let j = i + 1; j < entries.length; j++) {
       const b = entries[j]
       if (b.bounds.minX >= a.bounds.maxX) break
-      if (!boundsOverlap(a.bounds, b.bounds)) continue
+      if (a.row.id === b.row.id || !boundsOverlap(a.bounds, b.bounds)) continue
       if (rectanglesOverlap(a.corners, b.corners)) { conflicts.add(a.row.id); conflicts.add(b.row.id) }
     }
   }
@@ -160,4 +176,50 @@ export function rectangleFromEdge(start: PointM, end: PointM, depth: number | Po
   const origin = signedDepth < 0 ? end : start
   const angle = roundM(Math.atan2(dy, dx) * 180 / Math.PI + (signedDepth < 0 ? 180 : 0))
   return { xM: roundM(origin.x), yM: roundM(origin.y), lengthM, depthM, angle: roundM((angle + 360) % 360) }
+}
+
+export function sectionNumber(row: RackRow, index: number) {
+  return row.street ? index * 2 + (row.street.odd ? 1 : 2) : index + 1
+}
+
+export function groupStreets(rows: RackRow[]) {
+  const groups = new Map<string, RackRow[]>()
+  for (const row of rows) {
+    if (!row.street) continue
+    const group = groups.get(row.street.id)
+    if (group) group.push(row)
+    else groups.set(row.street.id, [row])
+  }
+  return groups
+}
+
+export function streetAxis(rows: RackRow[]) {
+  const row = rows.find(row => row.street?.side === 'left')
+  if (!row?.street) return undefined
+  const offset = -row.street.gapM / 2
+  return {
+    start: rowPoint(row, 0, offset),
+    end: rowPoint(row, Math.max(...rows.map(rowLength)), offset),
+    angle: row.angle,
+    halfWidth: row.street.gapM / 2 + row.depthM,
+  }
+}
+
+export function createStreet(input: {
+  id: string; name: string; xM: number; yM: number; angle: number
+  count: number; unitM: number; depthM: number; gapM: number; betweenM: number; oddOnLeft: boolean
+}, newId: () => string): RackRow[] {
+  return (['left', 'right'] as const).map(side => {
+    const odd = (side === 'left') === input.oddOnLeft
+    const count = odd ? Math.ceil(input.count / 2) : Math.floor(input.count / 2)
+    const offset = side === 'left' ? input.gapM / 2 : -input.gapM / 2 - input.depthM
+    const { x, y } = rowPoint(input, 0, offset)
+    const name = input.name
+    return {
+      id: newId(), name: name.slice(0, 94) + (odd ? ' · Н' : ' · Ч'),
+      xM: roundM(x), yM: roundM(y), angle: input.angle, depthM: input.depthM,
+      sections: Array.from({ length: count }, () => ({ id: newId(), lengthM: input.unitM })),
+      street: { id: input.id, name, side, odd, gapM: input.gapM, betweenM: input.betweenM },
+    }
+  })
 }

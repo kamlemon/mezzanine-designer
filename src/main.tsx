@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Plus, Ruler, Settings2, Sun } from 'lucide-react'
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Pencil, Plus, Ruler, Settings2, Sun, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import '@fontsource-variable/inter'
 import { accentInk, drawPlan, drawRack, layers, rackDimensions, rackLevelAt, rackLevels, rows } from './drawing'
@@ -118,6 +118,9 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
 function App({ initial }: { initial: Workspace }) {
   const [workspace, setWorkspace] = useState(initial)
   const [route, setRoute] = useState(routeFromHash)
+  const [rename, setRename] = useState<{ floorId: string; name: string }>()
+  const [renaming, setRenaming] = useState(false)
+  const [viewingGeometry, setViewingGeometry] = useState(false)
   const [storageError, setStorageError] = useState('')
   const [selected, setSelected] = useState('R-04')
   const [shelf, setShelf] = useState('Каркас')
@@ -152,11 +155,31 @@ function App({ initial }: { initial: Workspace }) {
     setStorageError('')
     return current
   }
+  async function renameFloor() {
+    if (!rename || renaming) return
+    const name = rename.name.trim()
+    if (!name) { setStorageError('Введите имя этажа.'); return }
+    setRenaming(true)
+    try {
+      await change(data => {
+        const match = findFloor(data.warehouses, rename.floorId)
+        if (!match) throw new Error('Этаж был удалён.')
+        match.floor.name = name
+        match.warehouse.updatedAt = new Date().toISOString()
+        return data
+      })
+      setRename(undefined)
+    } catch (failure) {
+      setStorageError(failure instanceof Error ? failure.message : 'Не удалось переименовать этаж.')
+    } finally { setRenaming(false) }
+  }
   useEffect(() => subscribeWorkspace(() => {
     void readWorkspace().then(setWorkspace).catch(() => setStorageError('Не удалось обновить список проектов из хранилища.'))
   }), [])
   function fit() { setZoom(1); setPan({ x: 0, y: 0 }) }
   function navigate(next: Screen, id?: string) {
+    setRename(undefined)
+    setViewingGeometry(false)
     location.hash = next + (id ? '/' + id : '')
     setRoute(routeFromHash())
     fit()
@@ -175,13 +198,13 @@ function App({ initial }: { initial: Workspace }) {
     }).catch((failure: unknown) => setStorageError(failure instanceof Error ? failure.message : 'Не удалось сохранить последний открытый этаж.'))
   }
   useEffect(() => {
-    const sync = () => { setRoute(routeFromHash()); fit(); setTool('select') }
+    const sync = () => { setViewingGeometry(false); setRoute(routeFromHash()); fit(); setTool('select') }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [])
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (editingGeometry || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey || event.altKey || screen === 'projects') return
+      if (editingGeometry || event.target instanceof HTMLInputElement || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey || event.altKey || screen === 'projects') return
       const item = tools.find(item => item.key.toLowerCase() === event.key.toLowerCase())
       if (item && !(rack && item.id === 'measure')) setTool(item.id)
       if (event.key === '0') fit()
@@ -221,7 +244,13 @@ function App({ initial }: { initial: Workspace }) {
         setZoom={setZoom} pan={{x:0,y:0}} setPan={setPan} tool="select" select={setSelected} miniature/>}/> : <>
       <div className="context">
         <IconButton icon={left ? PanelLeftClose : ChevronRight} label={left ? 'Свернуть навигатор' : 'Открыть навигатор'} action={() => setLeft(!left)}/>
-        <div className="context-title"><span>{rack ? 'Библиотека оборудования' : active?.block.name}</span><ChevronRight size={13}/><strong>{rack ? 'МЗ-2700' : floor?.name}</strong></div>
+        <div className="context-title"><span>{rack ? 'Библиотека оборудования' : active?.block.name}</span><ChevronRight size={13}/>{!rack && floor && !viewingGeometry && rename?.floorId === floor.id ?
+          <form className="floor-rename" onSubmit={event => { event.preventDefault(); void renameFloor() }}
+            onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); if (!renaming) setRename(undefined) } }}>
+            <input autoFocus aria-label="Имя этажа" value={rename.name} maxLength={100} required onChange={event => setRename({ floorId: floor.id, name: event.currentTarget.value })}/>
+            <button type="submit" className="icon-button" disabled={renaming} aria-label="Сохранить имя этажа"><Check size={15}/></button>
+            <button type="button" className="icon-button" disabled={renaming} aria-label="Отменить переименование этажа" onClick={() => setRename(undefined)}><X size={15}/></button>
+          </form> : <><strong>{rack ? 'МЗ-2700' : floor?.name}</strong>{!rack && floor && !viewingGeometry && <IconButton icon={Pencil} label="Переименовать этаж" action={() => { setStorageError(''); setRename({ floorId: floor.id, name: floor.name }) }}/>}</>}</div>
         <div className="context-spacer"/>
         {!rack && active && <IconButton icon={Settings2} label="Управление складом" action={() => navigate('projects', active.warehouse.id)}/>}
         <IconButton icon={right ? PanelRightClose : ChevronLeft} label={right ? 'Свернуть свойства' : 'Открыть свойства'} action={() => setRight(!right)}/>
@@ -253,6 +282,7 @@ function App({ initial }: { initial: Workspace }) {
         </aside>}
         {editingGeometry && floor && active ? <GeometryEditor key={floor.id} floor={floor} blockName={active.block.name}
           showInspector={right} light={light} grid={grid} visible={visible} change={change}
+          viewing={viewingGeometry} setViewing={setViewingGeometry}
           toggleLight={() => setLight(!light)} toggleGrid={() => setGrid(!grid)}
           showRows={() => setVisible(current => current.map((item, index) => index === 1 || item))}
           showInspectorPanel={() => setRight(true)} exported={notice}/> : <>
