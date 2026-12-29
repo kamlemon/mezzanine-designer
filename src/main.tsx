@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, List, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Plus, Ruler, Sun, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import '@fontsource-variable/inter'
-import { drawPlan, drawRack, layers, rows } from './drawing'
+import { accentInk, drawPlan, drawRack, layers, rackLevelAt, rackLevels, rows } from './drawing'
 import type { Projection } from './drawing'
 import './styles.css'
 
@@ -66,7 +66,7 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
     else drawPlan(c, light, selected, visible, zoom)
     if (tool === 'measure' && measure.length) {
       const [from, to] = measure
-      c.fillStyle = light ? '#477722' : '#b4ef75'
+      c.fillStyle = accentInk(light)
       measure.forEach(p => c.fillRect(p.x - 3, p.y - 3, 6, 6))
       if (to) {
         c.strokeStyle = c.fillStyle; c.lineWidth = 1.5
@@ -87,7 +87,10 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
       const bounds = event.currentTarget.getBoundingClientRect()
       const p = { x: (event.clientX - bounds.left - origin.x) / scale, y: (event.clientY - bounds.top - origin.y) / scale }
       if (tool === 'measure') setMeasure(previous => previous.length === 1 ? [...previous, p] : [p])
-      else if (!rack) select(visible[1] ? rows.find(row => p.x >= row.x && p.x <= row.x + row.width && ((p.y >= 145 && p.y <= 283) || (p.y >= 335 && p.y <= 469)))?.id ?? '' : '')
+      else if (rack) {
+        const level = rackLevelAt(p.x, p.y, projection)
+        if (level) select(level)
+      } else select(visible[1] ? rows.find(row => p.x >= row.x && p.x <= row.x + row.width && ((p.y >= 145 && p.y <= 283) || (p.y >= 335 && p.y <= 469)))?.id ?? '' : '')
     }}
     onPointerMove={event => {
       if (drag.current) setPan({ x: drag.current.pan.x + event.clientX - drag.current.pointer.x, y: drag.current.pan.y + event.clientY - drag.current.pointer.y })
@@ -192,7 +195,7 @@ function App() {
           }}/>
         </aside>}
         <section className={'workspace ' + (light ? 'light-workspace' : '')} aria-label="Область чертежа">
-          <Drawing rack={rack} projection={projection} selected={rack ? shelf : selected} visible={visible} light={light} grid={grid} zoom={zoom} setZoom={setZoom} pan={pan} setPan={setPan} tool={tool} select={setSelected}/>
+          <Drawing rack={rack} projection={projection} selected={rack ? shelf : selected} visible={visible} light={light} grid={grid} zoom={zoom} setZoom={setZoom} pan={pan} setPan={setPan} tool={tool} select={rack ? setShelf : setSelected}/>
           <div className="drawing-heading"><div className="eyebrow">{rack ? 'ОБОРУДОВАНИЕ / МЗ-2700' : 'БЛОК А / ЭТАЖ 01'}</div><h1>{rack ? 'Секционный стеллаж' : 'План мезонина'}</h1><p>{rack ? '2 700 × 1 100 × 3 200 мм' : '48 000 × 25 800 мм · 1 238,4 м²'}</p></div>
           <div className="canvas-actions">{rack && <div className="cluster projection">{(['Фронт','Сверху','Сбоку'] as const).map(view => <button key={view} className={projection === view ? 'picked' : ''} onClick={() => { setProjection(view); fit() }}>{view}</button>)}</div>}<div className="cluster"><IconButton icon={Grid2X2} label="Координатная сетка" active={grid} action={() => setGrid(!grid)}/><IconButton icon={light ? Moon : Sun} label="Тема чертежа" action={() => setLight(!light)}/></div></div>
           <div className="cluster floating" aria-label="Инструменты">{tools.filter(item => !rack || item.id !== 'measure').map(item => <IconButton key={item.id} icon={item.icon} label={item.title + ' (' + item.key + ')'} active={tool === item.id} action={() => setTool(item.id)}/>)}<span className="divider"/><IconButton icon={Focus} label="Вписать чертёж (0)" action={fit}/></div>
@@ -204,7 +207,7 @@ function App() {
           <div className="panel-title">Свойства <Crosshair size={15}/></div>
           <div className="inspector-object"><div className="object-icon">{rack ? <Box size={19}/> : <Layers3 size={19}/>}</div><div><strong>{rack ? 'МЗ-2700' : selectedRow ? 'Ряд ' + selected : 'Этаж 01'}</strong><small>{rack ? 'Секционный стеллаж' : selectedRow ? 'Стеллажный ряд' : 'План мезонина'}</small></div></div>
           <PropertyGroup title="Габариты" fields={rack ? [['Длина','2 700'],['Глубина','1 100'],['Высота','3 200']] : selectedRow ? [['Длина','21 430'],['Глубина','2 120'],['Секций','10','шт.']] : [['Длина','48 000'],['Ширина','25 800'],['Площадь','1 238,4','м²']]}/>
-          {rack ? <div className="properties"><h2>Конструкция</h2>{['Каркас','Полка 1','Полка 2','Полка 3','Полка 4'].map(item => <button key={item} className={'layer ' + (shelf === item ? 'picked' : '')} onClick={() => setShelf(item)}><Layers3 size={14}/>{item}</button>)}</div> : selectedRow && <>
+          {rack ? <div className="properties"><h2>Конструкция</h2>{['Каркас', ...rackLevels.map(level => level.label)].map(item => <button key={item} aria-pressed={shelf === item} className={'layer ' + (shelf === item ? 'picked' : '')} onClick={() => setShelf(item)}><Layers3 size={14}/>{item}</button>)}</div> : selectedRow && <>
             <PropertyGroup title="Положение" fields={[[ 'X', Math.round((selectedRow.x - 100) * 48000 / 725).toLocaleString('ru')],['Y','2 650'],['Поворот','90','°']]}/>
             <div className="properties"><h2>Оборудование</h2><button className="equipment" onClick={() => navigate('rack')}><Box size={16}/><span>МЗ-2700<small>Секционный стеллаж</small></span><ArrowUpRight size={15}/></button></div>
           </>}

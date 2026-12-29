@@ -59,3 +59,22 @@ test('project catalog supports list view and a session-only demo project', async
   await page.getByRole('button', { name: /Демо-склад/ }).click()
   await expect(page.getByRole('heading', { name: 'План мезонина' })).toBeVisible()
 })
+
+test('all seven rack levels can be selected in the inspector and front view', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/#rack')
+  await expect(page.getByRole('button', { name: /^Полка [1-7]$/ })).toHaveCount(7)
+  const bottomShelf = page.getByRole('button', { name: 'Полка 1', exact: true })
+  await bottomShelf.click()
+  await expect(bottomShelf).toHaveAttribute('aria-pressed', 'true')
+
+  const canvas = page.getByLabel('Техническая проекция стеллажа')
+  const bounds = (await canvas.boundingBox())!
+  const scale = Math.min(bounds.width / 960, bounds.height / 640)
+  await canvas.click({ position: {
+    x: (bounds.width - 900 * scale) / 2 + 649 * scale,
+    y: (bounds.height - 600 * scale) / 2 + 125 * scale,
+  } })
+  await expect(page.getByRole('button', { name: 'Полка 7', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(bottomShelf).toHaveAttribute('aria-pressed', 'false')
+})
