@@ -193,7 +193,7 @@ h1, h2, p { margin: 0 }
 .geometry-properties > .outline { width: 100%; margin-top: 5px; }
 .geometry-field { display: grid; gap: 7px; color: var(--muted); font-size: 11px; }
 form.geometry-field { margin-top: 10px; }
-.geometry-field input, .geometry-field select, .row-dialog select { width: 100%; min-width: 0; background: #101215; border: 1px solid var(--border); padding: 8px; border-radius: 4px; color: #eef0f2; font: inherit; }
+.geometry-field input, .geometry-field select { width: 100%; min-width: 0; background: #101215; border: 1px solid var(--border); padding: 8px; border-radius: 4px; color: #eef0f2; font: inherit; }
 .geometry-field button { width: fit-content; }
 .geometry-row-list { max-height: 28vh; overflow-y: auto; }
 .geometry-row-list small { margin-left: auto; }
@@ -202,11 +202,25 @@ form.geometry-field { margin-top: 10px; }
 .geometry-toast { max-width: calc(100% - 24px); white-space: normal; }
 .geometry-error { color: #ffabb0; border-color: #6b3b44; }
 .drawing.box, .drawing.place { cursor: crosshair; }
-.row-dialog { max-height: 92vh; }
-.row-dialog .primary { margin: 0; }
 @media (max-width: 1050px) { .geometry-tools { bottom: 56px; } }
 @media (max-width: 600px) {
   .geometry-tools .icon-button { width: 29px; }
   .geometry-tools .divider { margin: 0; }
   .geometry-actions { top: 88px; }
 }
+
+.row-draft { width: 300px; }
+.row-draft .panel-title h2 { font-size: 13px; }
+.row-draft .project-form, .sketch-controls { padding: 12px 14px; }
+.sketch-controls { display: flex; flex-wrap: wrap; gap: 7px; border-bottom: 1px solid var(--border); }
+.sketch-controls .outline, .draft-actions .outline { font-size: 11px; }
+.row-draft button[aria-pressed="true"] { background: var(--accent-surface); color: var(--accent); }
+.row-draft input, .row-draft select { width: 100%; min-width: 0; background: #101215; border: 1px solid var(--border); padding: 8px; border-radius: 4px; color: #eef0f2; font: inherit; }
+.row-draft input:read-only { color: var(--muted); background: var(--panel); }
+.row-draft .draft-error { color: #f69090; }
+.row-draft .draft-actions .primary { margin: 0; }
+.drawing.rectangle, .drawing.angled { cursor: crosshair; }
+@media (max-width: 880px) { .row-draft.inspector { width: 250px !important; } }
+@media (max-width: 680px) { .row-draft.inspector { display: flex; width: min(45vw, 230px) !important; } }
+
+@media (max-width: 680px) { .row-draft .form-dimensions { grid-template-columns: 1fr; } }

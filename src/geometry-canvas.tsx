@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
-import { boundsOf, hitRow, placement, rectanglesOverlap, roundM, rowConflicts, rowCorners } from './geometry'
-import type { Bounds, Guide, PointM, RackRow } from './geometry'
+import { boundsOf, hitRow, placement, rectangleFromCorners, rectangleFromEdge, rectanglesOverlap, roundM, rowConflicts, rowCorners } from './geometry'
+import type { Bounds, Guide, PointM, RackRow, RowRectangle } from './geometry'
 import { paintGeometry, toMetres, toPixel } from './geometry-drawing'
 import type { Floor } from './projects'
 
-export type GeometryTool = 'select' | 'pan' | 'measure' | 'box' | 'place'
+export type GeometryTool = 'select' | 'pan' | 'measure' | 'box' | 'place' | 'rectangle' | 'angled'
 export type Camera = { zoom: number; pan: PointM }
 export const initialCamera: Camera = { zoom: 1, pan: { x: 0, y: 0 } }
 export const limitedZoom = (value: number) => Math.min(20, Math.max(.25, value))
@@ -16,19 +16,22 @@ type Props = {
   selected: ReadonlySet<string>; sectionId?: string; conflicts: ReadonlySet<string>
   select?: (ids: string[], sectionId?: string) => void
   move?: (rows: RackRow[]) => void
-  place?: (point: PointM) => void
+  editing?: boolean; preview?: RackRow; updateDraft?: (patch: Partial<RowRectangle>, done: boolean) => void
   miniature?: boolean
 }
 type Gesture = { start: PointM } & (
   { kind: 'pan'; initial: Camera }
   | { kind: 'box'; additive: boolean }
+  | { kind: 'rectangle'; origin: PointM }
+  | { kind: 'draft-move'; initial: RackRow }
   | { kind: 'move'; rows: RackRow[]; hit: RackRow; section: string; alreadySelected: boolean }
 )
 
-export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera, tool, snap, selected, sectionId, conflicts, select, move, place, miniature = false }: Props) {
+export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera, tool, snap, selected, sectionId, conflicts, select, move, editing, preview, updateDraft, miniature = false }: Props) {
   const ref = useRef<HTMLCanvasElement>(null)
   const gesture = useRef<Gesture | undefined>(undefined)
   const transient = useRef<RackRow[] | undefined>(undefined)
+  const angled = useRef<PointM[]>([])
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [draft, setDraft] = useState<RackRow[]>()
   const [guides, setGuides] = useState<Guide[]>([])
@@ -61,7 +64,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     canvas.addEventListener('wheel', handleWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', handleWheel)
   }, [setCamera, size, camera])
-  useEffect(() => { setMeasure([]); clearGesture() }, [tool, floor.id])
+  useEffect(() => { angled.current = []; setMeasure([]); clearGesture() }, [tool, floor.id, editing])
 
   useEffect(() => {
     if (!size.width || !size.height) return
@@ -72,9 +75,12 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     const context = canvas.getContext('2d')!
     context.scale(dpr, dpr)
     const moved = new Map(draft?.map(row => [row.id, row]))
-    const drawnConflicts = draft ? rowConflicts(rows.map(row => moved.get(row.id) ?? row)) : conflicts
-    paintGeometry(context, { floor, view, viewport: size, light, visible, selected, sectionId, draft, guides, conflicts: drawnConflicts, marquee: box, measure, miniature })
-  }, [floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionId, draft, guides, conflicts, box, measure, miniature, rows])
+    if (preview) moved.set(preview.id, preview)
+    const candidates = rows.map(row => moved.get(row.id) ?? row)
+    if (preview && !rows.some(row => row.id === preview.id)) candidates.push(preview)
+    const drawnConflicts = draft || preview ? rowConflicts(candidates) : conflicts
+    paintGeometry(context, { floor, view, viewport: size, light, visible, selected, sectionId, draft, preview, guides, conflicts: drawnConflicts, marquee: box, measure, miniature })
+  }, [floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionId, draft, preview, guides, conflicts, box, measure, miniature, rows])
 
   function clearGesture() {
     gesture.current = undefined
@@ -106,10 +112,26 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       }
       setMeasure(previous => previous.length === 1 ? [...previous, target] : [target])
     } else if (tool === 'place') {
-      place?.({ x: roundM(point.x), y: roundM(point.y) })
+      updateDraft?.({ xM: roundM(point.x), yM: roundM(point.y) }, true)
+    } else if (tool === 'rectangle') {
+      gesture.current = { kind: 'rectangle', start, origin: point }
+    } else if (tool === 'angled') {
+      const [a, b] = angled.current
+      if (!a) {
+        angled.current = [point]
+        updateDraft?.({ xM: roundM(point.x), yM: roundM(point.y) }, false)
+      } else {
+        const rectangle = rectangleFromEdge(a, b ?? point, b ? point : preview?.depthM ?? 1)
+        if (!rectangle) return
+        if (!b) angled.current = [a, point]
+        updateDraft?.(rectangle, Boolean(b))
+        if (b) angled.current = []
+      }
     } else if (tool === 'box') {
       gesture.current = { kind: 'box', start, additive: event.shiftKey }
       setBox(boundsOf([start, start]))
+    } else if (editing) {
+      if (preview && hitRow(preview, point)) gesture.current = { kind: 'draft-move', start, initial: preview }
     } else {
       const match = visible[1] && rows.reduceRight<{ row: RackRow; section: string } | undefined>((hit, row) => {
         if (hit) return hit
@@ -134,13 +156,29 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
 
   function motion(event: PointerEvent<HTMLCanvasElement>) {
     const current = gesture.current
-    if (!current) return
     const end = pointer(event)
+    if (!current) {
+      if (tool === 'angled') {
+        const [a, b] = angled.current
+        const point = toMetres(view, end)
+        const rectangle = a && rectangleFromEdge(a, b ?? point, b ? point : preview?.depthM ?? 1)
+        if (rectangle) updateDraft?.(rectangle, false)
+      }
+      return
+    }
     const dx = end.x - current.start.x, dy = end.y - current.start.y
     if (current.kind === 'pan') {
       setCamera?.({ zoom: current.initial.zoom, pan: { x: current.initial.pan.x + dx, y: current.initial.pan.y + dy } })
     } else if (current.kind === 'box') {
       setBox(boundsOf([current.start, end]))
+    } else if (current.kind === 'rectangle') {
+      const rectangle = rectangleFromCorners(current.origin, toMetres(view, end))
+      if (rectangle) updateDraft?.(rectangle, false)
+    } else if (current.kind === 'draft-move') {
+      const row = { ...current.initial, xM: current.initial.xM + dx / ppm, yM: current.initial.yM - dy / ppm }
+      const aligned = placement(row, rows.filter(item => item.id !== row.id), floor.lengthM, floor.widthM, 8 / ppm, snap)
+      updateDraft?.({ xM: aligned.row.xM, yM: aligned.row.yM }, false)
+      setGuides(aligned.guides)
     } else if (transient.current || Math.hypot(dx, dy) >= 3) {
       const ids = new Set(current.rows.map(row => row.id))
       const others = rows.filter(row => !ids.has(row.id))
@@ -156,6 +194,11 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   function up(event: PointerEvent<HTMLCanvasElement>) {
     const current = gesture.current
     if (!current) return
+    if (current.kind === 'rectangle') {
+      const end = pointer(event)
+      const rectangle = rectangleFromCorners(current.origin, toMetres(view, end))
+      if (rectangle && Math.hypot(end.x - current.start.x, end.y - current.start.y) >= 3) updateDraft?.(rectangle, true)
+    }
     if (current.kind === 'move') {
       if (transient.current) move?.(transient.current)
       else if (current.alreadySelected) select?.([current.hit.id], current.section)

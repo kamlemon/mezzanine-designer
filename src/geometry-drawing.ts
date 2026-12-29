@@ -10,12 +10,12 @@ export const toMetres = (view: View, p: PointM) => ({ x: (p.x - view.x) / view.p
 type DrawingOptions = {
   floor: Floor; view: View; viewport: { width: number; height: number }; light: boolean
   visible: boolean[]; selected: ReadonlySet<string>; sectionId?: string
-  draft?: RackRow[]; conflicts: ReadonlySet<string>; guides: Guide[]
+  draft?: RackRow[]; preview?: RackRow; conflicts: ReadonlySet<string>; guides: Guide[]
   marquee?: Bounds; measure: PointM[]; miniature: boolean
 }
 
 export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptions) {
-  const { floor, view, viewport, light, visible, selected, sectionId, conflicts, draft, guides, marquee, measure, miniature } = options
+  const { floor, view, viewport, light, visible, selected, sectionId, conflicts, draft, preview, guides, marquee, measure, miniature } = options
   const p = (point: PointM) => toPixel(view, point)
   const edge = light ? '#485866' : '#8295a7'
   const dim = light ? '#506176' : '#9aabba'
@@ -94,16 +94,25 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
   const stored = floor.layout.kind === 'geometry' ? floor.layout.rows : []
   const moved = new Map(draft?.map(row => [row.id, row]))
   const items = stored.map(row => moved.get(row.id) ?? row)
-  if (visible[1]) for (const row of items) {
+  if (preview) {
+    const index = items.findIndex(row => row.id === preview.id)
+    if (index >= 0) items[index] = preview
+    else items.push(preview)
+  }
+  for (const row of items) {
+    const isPreview = preview?.id === row.id
+    if (!isPreview && !visible[1]) continue
     const corners = rowCorners(row)
     const b = boundsOf(corners.map(p))
     if (b.maxX < -24 || b.minX > viewport.width + 24 || b.maxY < -24 || b.minY > viewport.height + 24) continue
-    const active = selected.has(row.id)
+    const active = isPreview || selected.has(row.id)
     const invalid = conflicts.has(row.id) || b.minX < view.x - .01 || b.maxX > view.x + width + .01 ||
       b.minY < top - .01 || b.maxY > view.y + .01
     const color = invalid ? danger : active ? accent : edge
-    const fill = light ? '#a6b0bd44' : '#8d9da733'
+    const fill = isPreview ? (light ? '#b77bd445' : '#ba7be73d') : (light ? '#a6b0bd44' : '#8d9da733')
+    if (isPreview) c.setLineDash([6, 3])
     polygon(corners, color, fill)
+    c.setLineDash([])
     const sectionPixels = rowLength(row) * view.ppm / row.sections.length
     if (sectionPixels >= 2.5 || active) {
       let start = 0
@@ -127,8 +136,9 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     }
   }
 
-  if (guides.length && draft?.length) {
-    const anchor = p({ x: draft[0].xM, y: draft[0].yM })
+  const guideRow = preview ?? draft?.[0]
+  if (guides.length && guideRow) {
+    const anchor = p({ x: guideRow.xM, y: guideRow.yM })
     for (const guide of guides) {
       const at = p({ x: guide.target, y: guide.target })
       c.setLineDash([5, 5])

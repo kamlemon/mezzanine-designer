@@ -33,6 +33,14 @@ async function startRow(page: Page, name: string, values: { x?: string; y?: stri
   ]) await page.getByLabel(label, { exact: true }).fill(value)
 }
 
+async function planCoordinates(page: Page) {
+  const b = (await page.getByLabel('Технический план мезонина').boundingBox())!
+  const ppm = Math.min((b.width - 144) / 24, (b.height - 234) / 12)
+  const originX = b.x + b.width / 2 - 12 * ppm
+  const originY = b.y + b.height / 2 + 6 * ppm + 14
+  return (x: number, y: number) => [originX + x * ppm, originY - y * ppm] as const
+}
+
 const footer = (page: Page) => page.locator('.canvas-footer > span')
 const inspector = (page: Page) => page.locator('.geometry-inspector')
 
@@ -149,15 +157,12 @@ test('places on canvas, drags and selects with a marquee, with restorable edits'
   await startRow(page, 'На плане', { length: '4', count: '2' })
   await page.getByRole('button', { name: 'Указать на плане' }).click()
   const canvas = page.getByLabel('Технический план мезонина')
-  const b = (await canvas.boundingBox())!
-  const ppm = Math.min((b.width - 144) / 24, (b.height - 234) / 12)
-  const originX = b.x + b.width / 2 - 12 * ppm
-  const originY = b.y + b.height / 2 + 6 * ppm + 14
-  const pixel = (x: number, y: number) => [originX + x * ppm, originY - y * ppm] as const
+  let pixel = await planCoordinates(page)
   await page.mouse.click(...pixel(3, 3))
   await expect(page.getByLabel('Координата X, м')).not.toHaveValue('1,5')
   await page.getByRole('button', { name: 'Добавить ряд' }).click()
   await expect(footer(page)).toContainText('1 РЯД.')
+  pixel = await planCoordinates(page)
   await page.getByRole('button', { name: 'Геометрическая привязка' }).click()
   await expect(page.getByRole('button', { name: 'Геометрическая привязка' })).toHaveAttribute('aria-pressed', 'false')
   await page.mouse.move(...pixel(4, 3.5))
@@ -223,4 +228,58 @@ test('opens schema 2 floors as editable, rejects an invalid resize and malformed
   row.sections[1].id = row.sections[0].id
   await picker.setInputFiles(file(exported))
   await expect(page.getByRole('alert')).toContainText('повторяется или повреждён идентификатор')
+})
+
+test('keeps the row editor beside the plan and synchronizes a dragged rectangle with the fields', async ({ page }, testInfo) => {
+  await openUserFloor(page)
+  await page.getByRole('button', { name: 'Ряд', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Новый ряд' })
+  const canvas = page.getByLabel('Технический план мезонина')
+  await expect(panel).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const bounds = (await canvas.boundingBox())!
+  expect((await panel.boundingBox())!.x).toBeGreaterThanOrEqual(bounds.x + bounds.width - 1)
+  const initial = await canvas.evaluate((item: HTMLCanvasElement) => item.toDataURL())
+  await panel.getByLabel('Координата X, м').fill('4,125')
+  await expect.poll(() => canvas.evaluate((item: HTMLCanvasElement) => item.toDataURL())).not.toBe(initial)
+  await expect(footer(page)).toContainText('0 РЯД.')
+
+  const pixel = await planCoordinates(page)
+  await page.mouse.move(...pixel(5, 2))
+  await page.mouse.down()
+  await page.mouse.move(...pixel(7, 7), { steps: 10 })
+  const decimals = async (label: string) => Number((await panel.getByLabel(label, { exact: true }).inputValue()).replace(',', '.'))
+  await expect.poll(() => decimals('Длина ряда, м')).toBeCloseTo(5, 1)
+  await expect.poll(() => decimals('Глубина ряда, м')).toBeCloseTo(2, 1)
+  await expect.poll(() => decimals('Координата X, м')).toBeCloseTo(7, 1)
+  await expect.poll(() => decimals('Координата Y, м')).toBeCloseTo(2, 1)
+  await expect(panel.getByLabel('Поворот, °')).toHaveValue('90')
+  await expect(panel.getByLabel('Количество секций')).toHaveValue('4')
+  await page.mouse.up()
+  await page.screenshot({ path: testInfo.outputPath('live-rectangle.png') })
+  await expect(panel).toBeVisible()
+  await page.getByRole('button', { name: 'Добавить ряд' }).click()
+  await expect(footer(page)).toContainText('1 РЯД. · 4 СЕКЦ.')
+})
+
+test('derives angle and depth from three points and discards an unsaved draft', async ({ page }, testInfo) => {
+  await openUserFloor(page)
+  await page.getByRole('button', { name: 'Ряд', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Новый ряд' })
+  await panel.getByRole('button', { name: 'Под углом', exact: true }).click()
+  const pixel = await planCoordinates(page)
+  await page.mouse.click(...pixel(5, 3))
+  await page.mouse.click(...pixel(9, 6))
+  await page.mouse.move(...pixel(7.8, 7.6))
+  const decimals = async (label: string) => Number((await panel.getByLabel(label, { exact: true }).inputValue()).replace(',', '.'))
+  await expect.poll(() => decimals('Поворот, °')).toBeCloseTo(36.87, 0)
+  await expect.poll(() => decimals('Длина ряда, м')).toBeCloseTo(5, 1)
+  await expect.poll(() => decimals('Глубина ряда, м')).toBeCloseTo(2, 1)
+  await page.mouse.click(...pixel(7.8, 7.6))
+  await page.screenshot({ path: testInfo.outputPath('live-angled.png') })
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(footer(page)).toContainText('0 РЯД.')
+  await page.reload()
+  await expect(footer(page)).toContainText('0 РЯД.')
 })

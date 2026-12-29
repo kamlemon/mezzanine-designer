@@ -136,3 +136,28 @@ export function wallOffset(row: RackRow, wall: 'left' | 'right' | 'bottom' | 'to
   const inside = (value: number, end: boolean) => (end ? Math.floor(value * 1000 + 1e-7) : Math.ceil(value * 1000 - 1e-7)) / 1000
   return { ...row, xM: dx ? inside(row.xM + dx, wall === 'right') : row.xM, yM: dy ? inside(row.yM + dy, wall === 'top') : row.yM }
 }
+
+export type RowRectangle = { xM: number; yM: number; lengthM: number; depthM: number; angle: number }
+
+export function rectangleFromCorners(start: PointM, end: PointM): RowRectangle | undefined {
+  const width = roundM(Math.abs(end.x - start.x)), height = roundM(Math.abs(end.y - start.y))
+  if (!width || !height) return undefined
+  const bottom = roundM(Math.min(start.y, end.y))
+  if (height > width) {
+    return { xM: roundM(Math.max(start.x, end.x)), yM: bottom, lengthM: height, depthM: width, angle: 90 }
+  }
+  return { xM: roundM(Math.min(start.x, end.x)), yM: bottom, lengthM: width, depthM: height, angle: 0 }
+}
+
+export function rectangleFromEdge(start: PointM, end: PointM, depth: number | PointM): RowRectangle | undefined {
+  const dx = end.x - start.x, dy = end.y - start.y
+  const edgeLength = Math.hypot(dx, dy)
+  const lengthM = roundM(edgeLength)
+  if (!lengthM) return undefined
+  const signedDepth = typeof depth === 'number' ? depth : (dx * (depth.y - start.y) - dy * (depth.x - start.x)) / edgeLength
+  const depthM = roundM(Math.abs(signedDepth))
+  if (!depthM) return undefined
+  const origin = signedDepth < 0 ? end : start
+  const angle = roundM(Math.atan2(dy, dx) * 180 / Math.PI + (signedDepth < 0 ? 180 : 0))
+  return { xM: roundM(origin.x), yM: roundM(origin.y), lengthM, depthM, angle: roundM((angle + 360) % 360) }
+}
