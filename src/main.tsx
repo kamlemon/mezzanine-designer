@@ -120,7 +120,7 @@ function App({ initial }: { initial: Workspace }) {
   const [route, setRoute] = useState(routeFromHash)
   const [rename, setRename] = useState<{ floorId: string; name: string }>()
   const [renaming, setRenaming] = useState(false)
-  const [viewingGeometry, setViewingGeometry] = useState(false)
+  const [viewingGeometry, setViewingGeometry] = useState(true)
   const [draftFloor, setDraftFloor] = useState<{ id: string; name: string }>()
   const geometryDirty = useRef(false)
   const reportDirty = useCallback((dirty: boolean) => { geometryDirty.current = dirty }, [])
@@ -192,7 +192,7 @@ function App({ initial }: { initial: Workspace }) {
     geometryDirty.current = false
     setDraftFloor(undefined)
     setRename(undefined)
-    setViewingGeometry(false)
+    setViewingGeometry(true)
     location.hash = next + (id ? '/' + id : '')
     setRoute(routeFromHash())
     fit()
@@ -222,7 +222,7 @@ function App({ initial }: { initial: Workspace }) {
         geometryDirty.current = false
         setDraftFloor(undefined)
       }
-      setViewingGeometry(false); setRoute(routeFromHash()); fit(); setTool('select')
+      setViewingGeometry(true); setRoute(routeFromHash()); fit(); setTool('select')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
@@ -295,8 +295,8 @@ function App({ initial }: { initial: Workspace }) {
       <div className="editor">
         {left && <aside className="sidebar" style={{width: panelWidth}}>
           <div className="panel-title warehouse-title"><IconButton icon={ArrowLeft} label="Назад к проектам" action={() => navigate('projects')}/><span>{active?.warehouse.name ?? 'Проекты'}</span></div>
-          <div className="side-tabs"><button className={tab === 'objects' ? 'picked' : ''} onClick={() => setTab('objects')}>Блоки</button><button className={tab === 'library' ? 'picked' : ''} onClick={() => setTab('library')}>Библиотека</button></div>
-          {tab === 'objects' ? <>{active && <div className="tree hierarchy">
+          <div className="side-tabs"><button className={tab === 'objects' || viewingGeometry && !rack ? 'picked' : ''} onClick={() => setTab('objects')}>Блоки</button>{(!editingGeometry || !viewingGeometry) && !isDemo && <button className={tab === 'library' ? 'picked' : ''} onClick={() => setTab('library')}>Библиотека</button>}</div>
+          {tab === 'objects' || viewingGeometry && !rack ? <>{active && <div className="tree hierarchy">
             {active.warehouse.blocks.map(block => {
               const collapsed = block.id !== (openedBlock ?? active.block.id)
               return <div key={block.id}>

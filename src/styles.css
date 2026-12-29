@@ -271,3 +271,28 @@ form.geometry-field { margin-top: 10px; }
 .row-draft .form-dimensions label > :is(input, select) { align-self: end; }
 .hierarchy button.branch { padding-left: 9px; }
 .hierarchy button.leaf { padding-left: 29px; }
+
+.street-panel { width: 332px; background: #131419; }
+.street-panel-heading { display: flex; align-items: center; gap: 11px; padding: 14px; border-bottom: 1px solid #252631; }
+.street-panel-heading h2 { font-size: 15px; font-weight: 650; flex: 1; }
+.street-panel-icon { display: grid; place-items: center; border-radius: 12px; width: 34px; height: 34px; color: #eadbfa; background: linear-gradient(145deg, #553075, #312747); }
+.street-form { display: grid; gap: 8px; padding: 10px; container-type: inline-size; }
+.street-card { display: grid; gap: 9px; padding: 11px; border: 1px solid #2a2b36; border-radius: 13px; background: #1b1c23; min-width: 0; }
+.street-card-identity { grid-template-columns: repeat(2, minmax(0, 1fr)); background: linear-gradient(135deg, #2d2340, #241f33 65%, #1c1c25); border-color: #3b2d53; }
+.street-card h3 { display: flex; align-items: center; gap: 7px; color: #f0eef6; font-size: 12px; font-weight: 650; margin: 0 0 1px; }
+.street-card h3 svg { color: #b498d5; }
+.street-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: end; }
+.street-field { display: grid; gap: 5px; min-width: 0; color: #b1afbd; font-size: clamp(9px, 3.8cqi, 11px); font-weight: 520; }
+.street-panel .street-input, .street-panel select { min-width: 0; width: 100%; height: 32px; border: 1px solid #333542; background: #14151b; border-radius: 8px; }
+.street-panel .street-input { display: flex; align-items: center; gap: 6px; padding: 0 8px; color: #9c92ad; }
+.street-panel .street-input input { min-width: 0; width: 100%; height: 100%; padding: 0; background: none; border: 0; outline: 0; color: #f1ecf8; font-size: clamp(11px, 4.5cqi, 14px); }
+.street-panel .street-input:focus-within, .street-panel select:focus-visible { border-color: #b889f2; outline: 1px solid #b889f2; }
+.street-panel .street-input svg { flex: 0 0 auto; }
+.street-panel select { font-size: clamp(10px, 4cqi, 12px); padding: 4px 6px; }
+.street-orientation { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 9px; background: #13151c; }
+.street-orientation button { border-radius: 6px; min-height: 27px; padding: 4px; color: #b5b1c0; font-size: clamp(9px, 3.8cqi, 11px); }
+.street-orientation button[aria-pressed="true"] { background: linear-gradient(120deg, #594078, #433354); color: #f7ecff; }
+.street-actions { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 7px; padding: 8px 0 2px; position: sticky; bottom: 0; background: #131419; }
+.street-actions button { justify-content: center; min-width: 0; padding: 8px; font-size: 11px; }
+.street-actions .draft-error { grid-column: 1 / -1; margin: 0; font-size: 11px; }
+@media (max-width: 680px) { .street-card, .street-panel-heading { padding: 7px; } .street-panel .street-field-grid, .street-actions { grid-template-columns: 1fr; } }

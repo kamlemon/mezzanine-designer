@@ -23,7 +23,7 @@ type Gesture = { start: PointM } & (
   { kind: 'pan'; initial: Camera }
   | { kind: 'box'; additive: boolean }
   | { kind: 'rectangle'; origin: PointM }
-  | { kind: 'draft-move'; initial: RackRow; streetOrigin?: PointM }
+  | { kind: 'draft-move'; initial: RackRow; streetOrigin?: PointM; streetRows?: RackRow[] }
   | { kind: 'move'; rows: RackRow[]; hit: RackRow; section: string; alreadySelected: boolean; modifier?: boolean; clone?: boolean }
 )
 
@@ -129,7 +129,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
         const along = dx * Math.cos(angle) + dy * Math.sin(angle)
         const across = -dx * Math.sin(angle) + dy * Math.cos(angle)
         if (along >= 0 && along <= Math.hypot(axis.end.x - axis.start.x, axis.end.y - axis.start.y) && Math.abs(across) <= axis.halfWidth) {
-          gesture.current = { kind: 'draft-move', start, initial: first, streetOrigin: axis.start }
+          gesture.current = { kind: 'draft-move', start, initial: first, streetOrigin: axis.start, streetRows: streetPreview }
         }
       }
     } else {
@@ -174,8 +174,13 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       const rectangle = rectangleFromCorners(current.origin, toMetres(view, end))
       if (rectangle) updateDraft?.(rectangle, false)
     } else if (current.kind === 'draft-move') {
-      if (current.streetOrigin) {
-        updateDraft?.({ xM: roundM(current.streetOrigin.x + dx / ppm), yM: roundM(current.streetOrigin.y - dy / ppm) }, false)
+      if (current.streetOrigin && current.streetRows) {
+        const moved = current.streetRows.map(row => ({ ...row, xM: row.xM + dx / ppm, yM: row.yM - dy / ppm }))
+        const ids = new Set(moved.map(row => row.id))
+        const aligned = placement(moved[0], rows.filter(row => !ids.has(row.id)), floor.lengthM, floor.widthM, 8 / ppm, snap, moved)
+        updateDraft?.({ xM: roundM(current.streetOrigin.x + aligned.row.xM - current.initial.xM),
+          yM: roundM(current.streetOrigin.y + aligned.row.yM - current.initial.yM) }, false)
+        setGuides(aligned.guides)
         return
       }
       const row = { ...current.initial, xM: current.initial.xM + dx / ppm, yM: current.initial.yM - dy / ppm }
@@ -186,7 +191,8 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       const ids = new Set(current.rows.map(row => row.id))
       const others = rows.filter(row => !ids.has(row.id))
       const moved = { ...current.hit, xM: current.hit.xM + dx / ppm, yM: current.hit.yM - dy / ppm }
-      const aligned = placement(moved, others, floor.lengthM, floor.widthM, 8 / ppm, snap)
+      const movingRows = current.rows.map(row => ({ ...row, xM: row.xM + dx / ppm, yM: row.yM - dy / ppm }))
+      const aligned = placement(moved, others, floor.lengthM, floor.widthM, 8 / ppm, snap, movingRows)
       const deltaX = aligned.row.xM - current.hit.xM, deltaY = aligned.row.yM - current.hit.yM
       const next = current.rows.map(row => ({ ...row, xM: roundM(row.xM + deltaX), yM: roundM(row.yM + deltaY) }))
       transient.current = next
@@ -223,9 +229,9 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   />
     {!miniature && !editing && visible[1] && !draft && streetLabels(rows, view, floor, size).map(label =>
       label.x > 0 && label.x < size.width && label.y > 0 && label.y < size.height &&
-      <button key={label.id + ':' + label.index} type="button" className="street-map-target"
-        aria-label={label.label + (label.bottom ? ' · нижняя подпись' : ' · верхняя подпись')}
-        title={'Выбрать: ' + label.label} aria-pressed={label.rowIds.every(id => selected.has(id))}
-        style={{ left: label.x, top: label.y, width: label.width }} onClick={() => select?.(label.rowIds)}/>)}
+      <button key={label.id} type="button" className="street-map-target"
+        aria-label={'Улица ' + label.label + (label.side === 'bottom' ? ' · нижняя подпись' : ' · правая подпись')}
+        title={'Выбрать улицу ' + label.label} aria-pressed={label.rowIds.every(id => selected.has(id))}
+        style={{ left: label.x, top: label.y, width: label.width, height: label.height }} onClick={() => select?.(label.rowIds)}/>)}
   </>
 }

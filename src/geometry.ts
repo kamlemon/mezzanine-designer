@@ -123,8 +123,10 @@ export function rowConflicts(rows: RackRow[]) {
 
 export type Guide = { axis: 'x' | 'y'; target: number; from: number; to: number }
 
-export function placement(row: RackRow, otherRows: RackRow[], lengthM: number, widthM: number, tolerance: number, snap: boolean) {
-  const bounds = boundsOf(rowCorners(row))
+export function placement(row: RackRow, otherRows: RackRow[], lengthM: number, widthM: number, tolerance: number, snap: boolean, movingRows = [row]) {
+  const movingCorners = movingRows.flatMap(item => rowCorners(item))
+  const bounds = boundsOf(movingCorners)
+  const fixedCorners = otherRows.flatMap(item => rowCorners(item))
   const others = otherRows.map(item => boundsOf(rowCorners(item)))
   const targetsX = [0, lengthM, ...others.flatMap(b => [b.minX, b.maxX])]
   const targetsY = [0, widthM, ...others.flatMap(b => [b.minY, b.maxY])]
@@ -138,6 +140,20 @@ export function placement(row: RackRow, otherRows: RackRow[], lengthM: number, w
     const offset = snap && best <= tolerance ? target - edge : 0
     const guide = { axis, target, from: edge + offset, to: target }
     return { offset, guide }
+  }
+  if (snap) {
+    const fixed = [...fixedCorners, { x: 0, y: 0 }, { x: lengthM, y: 0 }, { x: 0, y: widthM }, { x: lengthM, y: widthM }]
+    let closest = tolerance
+    let corner: { from: PointM; to: PointM } | undefined
+    for (const from of movingCorners) for (const to of fixed) {
+      const distance = Math.hypot(to.x - from.x, to.y - from.y)
+      if (distance < closest) { corner = { from, to }; closest = distance }
+    }
+    if (corner) {
+      const { from, to } = corner
+      const guides: Guide[] = [{ axis: 'x', target: to.x, from: to.x, to: to.x }, { axis: 'y', target: to.y, from: to.y, to: to.y }]
+      return { row: { ...row, xM: roundM(row.xM + to.x - from.x), yM: roundM(row.yM + to.y - from.y) }, guides }
+    }
   }
   const x = align('x', [bounds.minX, bounds.maxX], targetsX)
   const y = align('y', [bounds.minY, bounds.maxY], targetsY)
@@ -168,6 +184,12 @@ export function rectangleFromCorners(start: PointM, end: PointM): RowRectangle |
 export function sectionNumber(row: RackRow, index: number) {
   const ordered = row.reverse ? row.sections.length - 1 - index : index
   return row.street || row.parity ? ordered * 2 + ((row.street ? row.street.odd : row.parity === 'odd') ? 1 : 2) : ordered + 1
+}
+
+export function streetNumber(name: string) {
+  const match = name.match(/\d+/)
+  const value = Number(match?.[0])
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
 export function groupStreets(rows: RackRow[]) {

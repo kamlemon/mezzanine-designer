@@ -4,14 +4,14 @@ import { Copy, Crosshair, Eye, Focus, Grid2X2, Hand, Layers3, Magnet, Maximize, 
 import type { LucideIcon } from 'lucide-react'
 import { GeometryCanvas, initialCamera, limitedZoom } from './geometry-canvas'
 import type { GeometryTool } from './geometry-canvas'
-import { groupStreets, isMillimetre, parseMetres, roundM, rowConflicts, rowLength, rowWithin, sectionNumber, streetAxis, validDimension } from './geometry'
+import { groupStreets, isMillimetre, parseMetres, roundM, rowConflicts, rowLength, rowWithin, sectionNumber, streetNumber, validDimension } from './geometry'
 import type { RackRow, RowRectangle } from './geometry'
 import { areaM2, findFloor, formatMetres, newId } from './projects'
 import type { Floor, Workspace } from './projects'
 import type { WorkspaceChange } from './project-storage'
 import { draftFromPlan, planRow, RowDraftPanel, startRowDraft } from './row-draft'
 import type { RowDraft } from './row-draft'
-import { StreetDraftPanel, streetDraftFromRows, streetRows } from './street-draft'
+import { nextStreetNumber, StreetDraftPanel, streetDraftFromRows, streetRows } from './street-draft'
 import type { StreetDraft } from './street-draft'
 
 export const geometryLayers = [
@@ -55,7 +55,7 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
   const dirty = Boolean(working && !equalRows(working, baseline.current.rows) || draftName && draftName !== baseline.current.name)
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false) }, [dirty, onDirtyChange])
   const [camera, setCamera] = useState(initialCamera)
-  const [tool, setTool] = useState<GeometryTool>('select')
+  const [tool, setTool] = useState<GeometryTool>(viewing ? 'pan' : 'select')
   const [snap, setSnap] = useState(true)
   const [selection, setSelection] = useState<Selection>({ ids: [] })
   const [edit, setEdit] = useState<RowDraft>()
@@ -75,6 +75,7 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
   const last = history.past.at(-1), next = history.future[0]
   const canUndo = Boolean(last && equalRows(last.after, rows))
   const canRedo = Boolean(next && equalRows(next.before, rows))
+  const outside = rows.some(row => !rowWithin(row, floor.lengthM, floor.widthM))
   const totalSections = rows.reduce((sum, row) => sum + row.sections.filter(item => !item.removed).length, 0)
   const streets = useMemo(() => groupStreets(rows), [rows])
   const selectedStreet = !pickedSections.length && selectedRows.length === 2 && selectedRows[0].street?.id === selectedRows[1].street?.id ? selectedRows[0].street : undefined
@@ -123,9 +124,9 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
     const draft = streetDraftFromRows(moved, rows, true)
     if (!draft) return
     const clones = moved.map(row => ({
-      ...row, id: newId(), name: draft.name.slice(0, 94) + (row.street?.odd ? ' · Н' : ' · Ч'),
+      ...row, id: newId(), name: ('Улица ' + draft.number) + (row.street?.odd ? ' · Н' : ' · Ч'),
       sections: row.sections.map(section => ({ ...section, id: newId() })),
-      street: row.street && { ...row.street, id: draft.id, name: draft.name },
+      street: row.street && { ...row.street, id: draft.id, name: 'Улица ' + draft.number },
     }))
     if (commit([...rows, ...clones])) select(clones.map(row => row.id))
   }
@@ -159,8 +160,8 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
   function commit(after: RackRow[]) {
     if (viewing || saving.current) return false
     if (equalRows(rows, after)) return true
-    if (after.some(row => !validDimension(rowLength(row)) || !rowWithin(row, floor.lengthM, floor.widthM))) {
-      setError('Ряд выходит за границы этажа. Скорректируйте положение или размеры.')
+    if (after.some(row => !validDimension(rowLength(row)))) {
+      setError('Проверьте длину ряда.')
       return false
     }
     if (!working && !draftName) baseline.current = { rows, name: floor.name, lengthM: floor.lengthM, widthM: floor.widthM }
@@ -212,15 +213,12 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
   function beginStreet() {
     if (busy || viewing) return
     const previous = [...streets.entries()].at(-1)
-    let number = streets.size + 1
-    const names = new Set(rows.flatMap(row => row.street ? [row.street.name] : []))
-    while (names.has('Улица ' + String(number).padStart(2, '0'))) number++
     const unit = Math.min(1.2, floor.widthM / 5)
     setEdit(undefined); setError(''); setTool('select')
     setStreetDraft({
-      id: newId(), name: 'Улица ' + String(number).padStart(2, '0'), x: formatMetres(floor.lengthM / 3, false),
+      id: newId(), number: String(nextStreetNumber(rows)), x: formatMetres(floor.lengthM / 3, false),
       y: formatMetres(floor.widthM / 6, false), angle: '90', reverse: false, count: '8', width: formatMetres(unit, false),
-      depth: '1', gap: '3', between: formatMetres(previous?.[1][0].street?.betweenM ?? 1, false), parity: 'left', neighbour: previous?.[0] ?? '', direction: 'right',
+      depth: '1', gap: '3', parity: 'left', neighbour: previous?.[0] ?? '', direction: 'right',
     })
     showRows(); showInspectorPanel()
   }
@@ -230,8 +228,8 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
     let pair: RackRow[]
     try { pair = streetRows(streetDraft, rows, newId) }
     catch (failure) { setError(failure instanceof Error ? failure.message : 'Проверьте параметры улицы.'); return }
-    if (rows.some(row => row.street?.id !== streetDraft.id && row.street?.name.toLowerCase() === streetDraft.name.trim().toLowerCase())) {
-      setError('Улица с таким номером или названием уже существует.'); return
+    if (rows.some(row => row.street && row.street.id !== streetDraft.id && streetNumber(row.street.name) === Number(streetDraft.number))) {
+      setError('Улица с таким номером уже существует.'); return
     }
     if (!await commit([...rows.filter(row => row.street?.id !== streetDraft.id), ...pair])) return
     setStreetDraft(undefined); setTool('select'); select(pair.map(row => row.id))
@@ -405,8 +403,8 @@ export function GeometryEditor({ floor, blockName, showInspector, light, grid, v
           <ToolButton icon={Maximize} label="Показать целиком" action={() => setCamera(initialCamera)}/>
         </div>
       </div>
-      {(error && !drafting) || exported || tool !== 'select' && tool !== 'pan' ? <div className={'toast geometry-toast' + (error && !drafting ? ' geometry-error' : '')} role={error && !drafting ? 'alert' : 'status'}>
-        {error && !drafting ? <>{error}<ToolButton icon={X} label="Закрыть сообщение" action={() => setError('')}/></> : exported ? 'Чертёж экспортирован' :
+      {(error && !drafting) || exported || outside && !viewing && !drafting || tool !== 'select' && tool !== 'pan' ? <div className={'toast geometry-toast' + (error && !drafting ? ' geometry-error' : '')} role={error && !drafting ? 'alert' : 'status'}>
+        {error && !drafting ? <>{error}<ToolButton icon={X} label="Закрыть сообщение" action={() => setError('')}/></> : exported ? 'Чертёж экспортирован' : outside && !viewing && !drafting ? 'Объекты за контуром. Переместите их внутрь перед сохранением.' :
           tool === 'rectangle' ? 'Протяните между противоположными углами ряда' : tool === 'place' ? streetDraft ? 'Укажите начало оси улицы' : 'Укажите начало ряда на плане' : tool === 'box' ? 'Протяните рамку вокруг рядов' : 'Выберите две точки на плане'}
       </div> : null}
     </section>

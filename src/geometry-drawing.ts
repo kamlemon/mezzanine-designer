@@ -1,4 +1,4 @@
-import { boundsOf, groupStreets, rowCorners, rowPoint, rowLength, sectionNumber, streetAxis } from './geometry'
+import { boundsOf, groupStreets, rowCorners, rowPoint, rowLength, sectionNumber, streetAxis, streetNumber } from './geometry'
 import type { Bounds, Guide, PointM, RackRow } from './geometry'
 import { formatMetres } from './projects'
 import type { Floor } from './projects'
@@ -7,53 +7,62 @@ export type View = { x: number; y: number; ppm: number }
 export const toPixel = (view: View, p: PointM) => ({ x: view.x + p.x * view.ppm, y: view.y - p.y * view.ppm })
 export const toMetres = (view: View, p: PointM) => ({ x: (p.x - view.x) / view.ppm, y: (view.y - p.y) / view.ppm })
 
-type LabelSide = 'top' | 'bottom' | 'left' | 'right'
-type PlanLabel = { id: string; index: number; bottom: boolean; label: string; width: number; rowIds: string[]
-  x: number; y: number; side: LabelSide; anchor: PointM; fontSize: number }
+type PlanLabel = { id: string; side: 'bottom' | 'right'; label: string; width: number; height: number; rowIds: string[]
+  x: number; y: number; at: number; fontSize: number }
 
 export function streetLabels(rows: RackRow[], view: View, bounds: { lengthM: number; widthM: number }, viewport: { width: number; height: number }) {
   const groups = groupStreets(rows)
   for (const row of rows) if (!row.street) groups.set(row.id, [row])
-  const lanes = new Map<LabelSide, PlanLabel[]>()
+  const lanes: Record<'bottom' | 'right', PlanLabel[]> = { bottom: [], right: [] }
+  const fontSize = Math.max(5, Math.min(42, view.ppm * Math.min(1.5, Math.max(.26, Math.min(bounds.lengthM, bounds.widthM) / 55))))
+  const used = new Set(rows.map(row => streetNumber(row.street?.name ?? row.name)).filter(number => number !== undefined))
+  let fallback = 1
   for (const [id, group] of groups) {
     const row = group[0]
     const axis = streetAxis(group) ?? { start: rowPoint(row, 0, row.depthM / 2), end: rowPoint(row, rowLength(row), row.depthM / 2) }
     const a = toPixel(view, axis.start), b = toPixel(view, axis.end)
-    if (Math.hypot(b.x - a.x, b.y - a.y) < 10) continue
     const vertical = Math.abs(b.y - a.y) >= Math.abs(b.x - a.x)
+    const side = vertical ? 'bottom' : 'right'
     const name = row.street?.name ?? row.name
-    const label = name.startsWith('Улица ') ? name : 'Улица ' + name
-    const width = Math.min(148, Math.max(66, label.length * 6.6 + 17))
-    const fontSize = Math.max(9, Math.min(12, (width - 16) / Math.max(1, Math.min(25, label.length)) * 1.65))
-    for (const [index, anchor] of [a, b].entries()) {
-      const bottom = vertical ? anchor.y >= (index ? a.y : b.y) : index === 0
-      const side = bottom ? 'bottom' : 'top'
-      const lane = lanes.get(side) ?? []
-      lane.push({ ...anchor, id, index, bottom, label, width, rowIds: group.map(item => item.id), side, anchor, fontSize })
-      lanes.set(side, lane)
+    let number = streetNumber(name)
+    if (!number) {
+      while (used.has(fallback)) fallback++
+      number = fallback++
     }
+    const label = String(number)
+    const width = Math.max(fontSize * 1.65, (label.length * .72 + .65) * fontSize)
+    const height = fontSize * 1.65
+    lanes[side].push({ id, side, label, width, height, rowIds: group.map(item => item.id),
+      x: 0, y: 0, at: vertical ? (a.y > b.y ? a.x : b.x) : (a.x > b.x ? a.y : b.y), fontSize })
   }
+
   const result: PlanLabel[] = []
-  for (const [side, labels] of lanes) {
-    const vertical = side === 'top' || side === 'bottom'
-    const limit = vertical ? viewport.width : viewport.height
-    const frame = side === 'top' ? view.y - bounds.widthM * view.ppm : side === 'bottom' ? view.y :
-      side === 'left' ? view.x : view.x + bounds.lengthM * view.ppm
-    const sign = side === 'top' || side === 'left' ? -1 : 1
-    const radialLimit = vertical ? viewport.height : viewport.width
+  for (const side of ['bottom', 'right'] as const) {
+    const bottom = side === 'bottom'
+    const axisSize = bottom ? viewport.width : viewport.height
+    const radialSize = bottom ? viewport.height : viewport.width
+    const frame = bottom ? view.y : view.x + bounds.lengthM * view.ppm
+    const maxRadial = Math.max(1, ...lanes[side].map(label => bottom ? label.height : label.width))
     const ends: number[] = []
-    const key = vertical ? 'x' : 'y'
-    for (const label of labels.sort((first, second) => first[key] - second[key])) {
-      const half = vertical ? label.width / 2 : 11
-      const radialHalf = vertical ? 11 : label.width / 2
-      if (label[key] < -half || label[key] > limit + half) continue
-      const desired = Math.min(limit - half - 4, Math.max(half + 4, label[key]))
-      let lane = ends.findIndex(end => end <= desired - half - 5)
+    for (const label of lanes[side].sort((a, b) => a.at - b.at)) {
+      const alongHalf = (bottom ? label.width : label.height) / 2
+      const radialHalf = (bottom ? label.height : label.width) / 2
+      if (label.at < 0 || label.at > axisSize || alongHalf * 2 > axisSize) continue
+      const along = Math.max(alongHalf + 2, Math.min(axisSize - alongHalf - 2, label.at))
+      let lane = ends.findIndex(end => end <= along - alongHalf - 4)
       if (lane < 0) lane = ends.length
-      const radial = frame + sign * (radialHalf + (side === 'top' ? 43 : 10) + lane * (vertical ? 26 : 153))
-      if (radial - radialHalf < 1 || radial + radialHalf > radialLimit - 1) continue
-      ends[lane] = desired + half
-      result.push({ ...label, [key]: desired, [vertical ? 'y' : 'x']: radial })
+      let radial = frame + radialHalf + 7 + lane * (maxRadial + 4)
+      const collision = () => result.some(item => {
+        const x = bottom ? along : radial, y = bottom ? radial : along
+        return Math.abs(x - item.x) < (label.width + item.width) / 2 + 3 &&
+          Math.abs(y - item.y) < (label.height + item.height) / 2 + 3
+      })
+      while (radial + radialHalf < radialSize && collision()) {
+        lane++; radial += maxRadial + 4
+      }
+      if (radial - radialHalf < 1 || radial + radialHalf > radialSize - 1) continue
+      ends[lane] = along + alongHalf
+      result.push({ ...label, x: bottom ? along : radial, y: bottom ? radial : along })
     }
   }
   return result
@@ -91,6 +100,16 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     }
     c.fillText(value, x, y)
   }
+  function fittedText(value: string, x: number, y: number, color: string, width: number, height: number, size: number) {
+    if (size < 4) return
+    const font = (value: number) => value + 'px "Proxima Nova", "Inter Variable", sans-serif'
+    c.font = font(size)
+    const metrics = c.measureText(value)
+    const shrink = Math.min(1, width * .8 / Math.max(1, metrics.width), height * .8 /
+      Math.max(1, metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent))
+    text(value, x, y, color, size * shrink)
+  }
+
   function polygon(points: PointM[], stroke: string, fill: string) {
     c.beginPath()
     points.forEach((point, index) => {
@@ -178,9 +197,13 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
         if (hasGaps) polygon(rowCorners(row, start, end), color, fill)
         if (sectionIds?.has(section.id)) polygon(rowCorners(row, start, end), accent, light ? '#a863c44a' : '#be71de66')
         if (index > 0) line(p(rowPoint(row, start, 0)), p(rowPoint(row, start, row.depthM)), color)
-        if (!miniature && section.lengthM * view.ppm >= 15 && row.depthM * view.ppm >= 11) {
+        if (!miniature) {
           const center = p(rowPoint(row, (start + end) / 2, row.depthM / 2))
-          text(String(sectionNumber(row, index)), center.x, center.y, color, 9)
+          const angle = row.angle * Math.PI / 180
+          const length = section.lengthM * view.ppm, depth = row.depthM * view.ppm
+          const availableW = 1 / (Math.abs(Math.cos(angle)) / length + Math.abs(Math.sin(angle)) / depth)
+          const availableH = 1 / (Math.abs(Math.sin(angle)) / length + Math.abs(Math.cos(angle)) / depth)
+          fittedText(String(sectionNumber(row, index)), center.x, center.y, color, availableW, availableH, Math.min(48, availableH * .6))
         }
         start = end
       })
@@ -194,12 +217,12 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
   if (visible[1] && !miniature) for (const label of streetLabels(items, view, floor, viewport)) {
     const active = label.rowIds.every(id => selected.has(id)) || label.rowIds.some(id => streetPreviewIds.has(id))
     c.beginPath()
-    c.roundRect(label.x - label.width / 2, label.y - 11, label.width, 22, 4)
+    c.roundRect(label.x - label.width / 2, label.y - label.height / 2, label.width, label.height, Math.min(6, label.height / 3))
     c.fillStyle = light ? (active ? '#f0d9fa' : '#f5f7fb') : (active ? '#493150' : '#20252e')
     c.fill()
     c.strokeStyle = active ? accent : dim
     c.stroke()
-    text(label.label.length > 25 ? label.label.slice(0, 24) + '…' : label.label, label.x, label.y, active ? accent : dim, label.fontSize)
+    fittedText(label.label, label.x, label.y, active ? accent : dim, label.width, label.height, label.fontSize)
   }
 
   if (visible[1] && !miniature) {
@@ -213,14 +236,14 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
       row.sections.forEach((section, index) => {
         if (index % 3 === 1 && row.street!.gapM * view.ppm > 20) {
           const pixel = p(rowPoint(row, along + section.lengthM / 2, -row.street!.gapM / 2))
-          text(streetNumber, pixel.x, pixel.y, dim, 11, true)
+          fittedText(streetNumber, pixel.x, pixel.y, dim, row.street!.gapM * view.ppm, section.lengthM * 2 * view.ppm, Math.min(40, row.street!.gapM * view.ppm * .32))
         }
         along += section.lengthM
       })
     }
   }
 
-  const guideRow = preview ?? draft?.[0]
+  const guideRow = preview ?? streetPreview?.[0] ?? draft?.[0]
   if (guides.length && guideRow) {
     const anchor = p({ x: guideRow.xM, y: guideRow.yM })
     for (const guide of guides) {
