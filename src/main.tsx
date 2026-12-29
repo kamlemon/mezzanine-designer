@@ -3,10 +3,10 @@ import { createRoot } from 'react-dom/client'
 import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Plus, Ruler, Settings2, Sun } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import '@fontsource-variable/inter'
-import { accentInk, drawFloorPreview, drawPlan, drawRack, floorPreviewBounds, layers, rackLevelAt, rackLevels, rows } from './drawing'
+import { accentInk, drawFloorPreview, drawPlan, drawRack, floorPreviewBounds, layers, rackDimensions, rackLevelAt, rackLevels, rows } from './drawing'
 import type { Projection } from './drawing'
 import { ProjectCatalog } from './project-catalog'
-import { areaM2, findFloor, floorsOf } from './projects'
+import { areaM2, defaultDimensions, findFloor, floorsOf, formatMetres } from './projects'
 import type { Floor, Workspace } from './projects'
 import { readWorkspace, subscribeWorkspace, updateWorkspace } from './project-storage'
 import type { WorkspaceChange } from './project-storage'
@@ -21,7 +21,6 @@ const tools: { id: Tool; icon: LucideIcon; title: string; key: string }[] = [
   { id: 'measure', icon: Ruler, title: 'Измерение', key: 'M' },
 ]
 const allLayers = layers.map(() => true)
-const formatMm = (value: number) => value.toLocaleString('ru')
 const formatArea = (floor: Floor) => areaM2(floor).toLocaleString('ru', { maximumFractionDigits: 6 })
 
 function routeFromHash() {
@@ -77,7 +76,7 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
     c.scale(scale, scale)
     if (rack) drawRack(c, projection, light, selected)
     else if (floor?.layout.kind === 'demo') drawPlan(c, light, selected, visible, zoom)
-    else if (floor) drawFloorPreview(c, light, floor.lengthMm, floor.widthMm)
+    else if (floor) drawFloorPreview(c, light, floor.lengthM, floor.widthM)
     if (tool === 'measure' && measure.length) {
       const [from, to] = measure
       c.fillStyle = accentInk(light)
@@ -86,11 +85,11 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
         c.strokeStyle = c.fillStyle; c.lineWidth = 1.5
         c.beginPath(); c.moveTo(from.x, from.y); c.lineTo(to.x, to.y); c.stroke()
         const demo = floor?.layout.kind === 'demo'
-        const previewScale = floor && !demo ? floorPreviewBounds(floor.lengthMm, floor.widthMm).scale : 1
-        const mmX = demo ? 48000 / 725 : 1 / previewScale
-        const mmY = demo ? 25800 / 390 : 1 / previewScale
-        const distance = Math.round(Math.hypot((to.x - from.x) * mmX, (to.y - from.y) * mmY))
-        c.font = '12px monospace'; c.fillText(distance.toLocaleString('ru') + ' мм', (from.x + to.x) / 2 + 5, (from.y + to.y) / 2 - 9)
+        const previewScale = floor && !demo ? floorPreviewBounds(floor.lengthM, floor.widthM).scale : 1
+        const metresX = demo ? defaultDimensions.lengthM / 725 : 1 / previewScale
+        const metresY = demo ? defaultDimensions.widthM / 390 : 1 / previewScale
+        const distance = Math.hypot((to.x - from.x) * metresX, (to.y - from.y) * metresY)
+        c.font = '12px monospace'; c.fillText(formatMetres(distance) + ' м', (from.x + to.x) / 2 + 5, (from.y + to.y) / 2 - 9)
       }
     }
   }, [size, scale, origin.x, origin.y, rack, projection, light, selected, visible, zoom, measure, tool, floor])
@@ -236,7 +235,7 @@ function App({ initial }: { initial: Workspace }) {
                   {collapsed ? <ChevronRight/> : <ChevronDown/>}<Layers3/><span>{block.name}</span>
                 </button>
                 {!collapsed && block.floors.map(item => <button key={item.id} className={'leaf ' + (!rack && floor?.id === item.id ? 'picked' : '')} onClick={() => openFloor(item.id)}>
-                  <Grid2X2/><span>{item.name}</span>{item.layout.kind === 'demo' && <small>+3.600</small>}
+                  <Grid2X2/><span>{item.name}</span>{item.layout.kind === 'demo' && <small>+3,6 м</small>}
                 </button>)}
               </div>
             })}
@@ -250,7 +249,7 @@ function App({ initial }: { initial: Workspace }) {
         </aside>}
         <section className={'workspace ' + (light ? 'light-workspace' : '')} aria-label="Область чертежа">
           <Drawing key={rack ? 'rack' : floor?.id} rack={rack} floor={floor} projection={projection} selected={rack ? shelf : selected} visible={visible} light={light} grid={grid} zoom={zoom} setZoom={setZoom} pan={pan} setPan={setPan} tool={tool} select={rack ? setShelf : setSelected}/>
-          <div className="drawing-heading"><div className="eyebrow">{rack ? 'ОБОРУДОВАНИЕ / МЗ-2700' : (active ? active.block.name + ' / ' + active.floor.name : '').toLocaleUpperCase('ru')}</div><h1>{rack ? 'Секционный стеллаж' : 'План мезонина'}</h1><p>{rack ? '2 700 × 1 100 × 3 200 мм' : floor && formatMm(floor.lengthMm) + ' × ' + formatMm(floor.widthMm) + ' мм · ' + formatArea(floor) + ' м²'}</p></div>
+          <div className="drawing-heading"><div className="eyebrow">{rack ? 'ОБОРУДОВАНИЕ / МЗ-2700' : (active ? active.block.name + ' / ' + active.floor.name : '').toLocaleUpperCase('ru')}</div><h1>{rack ? 'Секционный стеллаж' : 'План мезонина'}</h1><p>{rack ? Object.values(rackDimensions).map(value => formatMetres(value)).join(' × ') + ' м' : floor && formatMetres(floor.lengthM) + ' × ' + formatMetres(floor.widthM) + ' м · ' + formatArea(floor) + ' м²'}</p></div>
           <div className="canvas-actions">{rack && <div className="cluster projection">{(['Фронт','Сверху','Сбоку'] as const).map(view => <button key={view} className={projection === view ? 'picked' : ''} onClick={() => { setProjection(view); fit() }}>{view}</button>)}</div>}<div className="cluster"><IconButton icon={Grid2X2} label="Координатная сетка" active={grid} action={() => setGrid(!grid)}/><IconButton icon={light ? Moon : Sun} label="Тема чертежа" action={() => setLight(!light)}/></div></div>
           <div className="cluster floating" aria-label="Инструменты">{tools.filter(item => !rack || item.id !== 'measure').map(item => <IconButton key={item.id} icon={item.icon} label={item.title + ' (' + item.key + ')'} active={tool === item.id} action={() => setTool(item.id)}/>)}<span className="divider"/><IconButton icon={Focus} label="Вписать чертёж (0)" action={fit}/></div>
           <div className="canvas-footer"><span>{rack ? 'МЗ-2700  /  ' + projection.toUpperCase() : isDemo ? 'МЗ–А.01  /  ПЛАН СВЕРХУ' : 'ПЛАН СВЕРХУ'}</span><div className="cluster zoom"><IconButton icon={Minus} label="Уменьшить" action={() => setZoom(Math.max(.45, zoom / 1.15))}/><button className="percentage" onClick={fit} title="Сбросить масштаб">{Math.round(zoom * 100)}%</button><IconButton icon={Plus} label="Увеличить" action={() => setZoom(Math.min(3, zoom * 1.15))}/><span className="divider"/><IconButton icon={Maximize} label="Показать целиком" action={fit}/></div></div>
@@ -260,21 +259,21 @@ function App({ initial }: { initial: Workspace }) {
         {right && <aside className="inspector">
           <div className="panel-title">Свойства <Crosshair size={15}/></div>
           <div className="inspector-object"><div className="object-icon">{rack ? <Box size={19}/> : <Layers3 size={19}/>}</div><div><strong>{rack ? 'МЗ-2700' : selectedRow ? 'Ряд ' + selected : floor?.name}</strong><small>{rack ? 'Секционный стеллаж' : selectedRow ? 'Стеллажный ряд' : 'План мезонина'}</small></div></div>
-          <PropertyGroup title="Габариты" fields={rack ? [['Длина','2 700'],['Глубина','1 100'],['Высота','3 200']] : selectedRow ? [['Длина','21 430'],['Глубина','2 120'],['Секций','10','шт.']] : floor ? [['Длина',formatMm(floor.lengthMm)],['Ширина',formatMm(floor.widthMm)],['Площадь',formatArea(floor),'м²']] : []}/>
+          <PropertyGroup title="Габариты" fields={rack ? [['Длина',formatMetres(rackDimensions.width)],['Глубина',formatMetres(rackDimensions.depth)],['Высота',formatMetres(rackDimensions.height)]] : selectedRow ? [['Длина','21,43'],['Глубина','2,12'],['Секций','10','шт.']] : floor ? [['Длина',formatMetres(floor.lengthM)],['Ширина',formatMetres(floor.widthM)],['Площадь',formatArea(floor),'м²']] : []}/>
           {rack ? <div className="properties"><h2>Конструкция</h2>{['Каркас', ...rackLevels.map(level => level.label)].map(item => <button key={item} aria-pressed={shelf === item} className={'layer ' + (shelf === item ? 'picked' : '')} onClick={() => setShelf(item)}><Layers3 size={14}/>{item}</button>)}</div> : selectedRow && <>
-            <PropertyGroup title="Положение" fields={[[ 'X', Math.round((selectedRow.x - 100) * 48000 / 725).toLocaleString('ru')],['Y','2 650'],['Поворот','90','°']]}/>
+            <PropertyGroup title="Положение" fields={[[ 'X', formatMetres((selectedRow.x - 100) * defaultDimensions.lengthM / 725)],['Y','2,65'],['Поворот','90','°']]}/>
             <div className="properties"><h2>Оборудование</h2><button className="equipment" onClick={() => navigate('rack', floor?.id)}><Box size={16}/><span>МЗ-2700<small>Секционный стеллаж</small></span><ArrowUpRight size={15}/></button></div>
           </>}
           {rack && <button className="outline back-plan" onClick={() => navigate('plan', floor?.id)}><ArrowLeft size={14}/> Вернуться к плану</button>}
         </aside>}
       </div>
-      <footer className="status"><span><i/> {rack || isDemo ? 'Демонстрационные данные' : 'Локальный проект'}</span><span>{rack ? 'Модель МЗ-2700' : floor?.name} <b>·</b> Единицы мм</span></footer>
+      <footer className="status"><span><i/> {rack || isDemo ? 'Демонстрационные данные' : 'Локальный проект'}</span><span>{rack ? 'Модель МЗ-2700' : floor?.name} <b>·</b> Единицы м</span></footer>
     </>}
   </main>
 }
 
 function PropertyGroup({ title, fields }: { title: string; fields: string[][] }) {
-  return <section className="properties"><h2>{title}</h2>{fields.map(([label, value, unit]) => <div className="property" key={label}><span>{label}</span><div>{value}<small>{unit ?? 'мм'}</small></div></div>)}</section>
+  return <section className="properties"><h2>{title}</h2>{fields.map(([label, value, unit]) => <div className="property" key={label}><span>{label}</span><div>{value}<small>{unit ?? 'м'}</small></div></div>)}</section>
 }
 
 const root = createRoot(document.getElementById('root')!)

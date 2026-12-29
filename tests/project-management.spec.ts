@@ -49,11 +49,11 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.screenshot({ path: testInfo.outputPath('management.png') })
   await page.getByRole('button', { name: 'Открыть этаж Хранение' }).click()
   await expect(page.getByRole('heading', { name: 'План мезонина' })).toBeVisible()
-  await expect(page.locator('.drawing-heading')).toContainText('201,25 м²')
+  await expect(page.locator('.drawing-heading')).toContainText('20,125 × 10 м · 201,25 м²')
   await expect(page.getByRole('button', { name: 'Стеллажные ряды' })).toHaveCount(0)
   const floorUrl = page.url()
   await page.reload()
-  await expect(page.locator('.drawing-heading')).toContainText('201,25 м²')
+  await expect(page.locator('.drawing-heading')).toContainText('20,125 × 10 м · 201,25 м²')
   await page.screenshot({ path: testInfo.outputPath('custom-floor.png') })
   await page.getByRole('button', { name: 'Этаж 01', exact: true }).click()
   await expect(page.locator('.drawing-heading')).toContainText('420 м²')
@@ -93,13 +93,15 @@ test('project JSON restores data and rejects duplicate or malformed imports', as
   expect(file.suggestedFilename()).toBe('EX-01.json')
   const path = await file.path()
   const exported = JSON.parse(await readFile(path, 'utf8'))
-  expect(exported.warehouse.blocks[0].floors[0]).toMatchObject({ lengthMm: 12345, widthMm: 25800 })
+  expect(exported.version).toBe(2)
+  expect(exported.warehouse.blocks[0].floors[0]).toMatchObject({ lengthM: 12.345, widthM: 25.8 })
+  expect(exported.warehouse.blocks[0].floors[0]).not.toHaveProperty('lengthMm')
 
   await page.getByRole('button', { name: 'Все проекты' }).click()
   const picker = page.getByLabel('Файл проекта JSON')
   await picker.setInputFiles(path)
   await expect(page.getByRole('alert')).toContainText('кодом склада уже существует')
-  await picker.setInputFiles({ name: 'wrong.json', mimeType: 'application/json', buffer: Buffer.from('{"version":2}') })
+  await picker.setInputFiles({ name: 'wrong.json', mimeType: 'application/json', buffer: Buffer.from('{"version":99}') })
   await expect(page.getByRole('alert')).toContainText('Версия файла проекта не поддерживается')
   await page.getByRole('button', { name: 'Управление складом Экспортный склад' }).click()
   await page.getByRole('button', { name: 'Удалить склад' }).click()
@@ -123,4 +125,84 @@ test('independent tabs preserve both concurrent writes', async ({ context, page 
   await page.getByRole('button', { name: 'Все проекты' }).click()
   await expect(page.getByRole('button', { name: 'Управление складом Склад первой вкладки' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Управление складом Склад второй вкладки' })).toBeVisible()
+})
+
+const legacyWarehouse = {
+  id: 'legacy',
+  code: 'OLD-01',
+  name: 'Ранее сохранённый склад',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  lastFloorId: 'legacy-floor',
+  blocks: [{
+    id: 'legacy-block',
+    name: 'Существующий блок',
+    floors: [{
+      id: 'legacy-floor',
+      name: 'Существующий этаж',
+      lengthMm: 12345,
+      widthMm: 25800,
+      layout: { kind: 'empty', origin: { xMm: 0, yMm: 0 } },
+    }],
+  }],
+}
+
+test('migrates the existing IndexedDB in place while preserving project links', async ({ page }) => {
+  await page.route('**/storage-fixture', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+  await page.goto('/storage-fixture')
+  await page.evaluate(warehouse => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('mezzanine-designer', 1)
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore('workspace').put({
+        version: 1, warehouses: [warehouse], activeFloorId: warehouse.lastFloorId,
+      }, 'catalog')
+    }
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => { open.result.close(); resolve() }
+  }), legacyWarehouse)
+
+  await page.goto('/')
+  await expect(page.locator('.drawing-heading')).toContainText('12,345 × 25,8 м')
+  await expect(page.locator('.context-title')).toContainText('Существующий этаж')
+  const migrated = await page.evaluate(() => new Promise<{ version: number; catalog: unknown }>((resolve, reject) => {
+    const open = indexedDB.open('mezzanine-designer')
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const database = open.result
+      const read = database.transaction('workspace').objectStore('workspace').get('catalog')
+      read.onerror = () => { database.close(); reject(read.error) }
+      read.onsuccess = () => { database.close(); resolve({ version: database.version, catalog: read.result }) }
+    }
+  }))
+  expect(migrated).toMatchObject({
+    version: 2,
+    catalog: { version: 2, activeFloorId: 'legacy-floor', warehouses: [{
+      id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
+        id: 'legacy-block', floors: [{
+          id: 'legacy-floor', lengthM: 12.345, widthM: 25.8, layout: { origin: { xM: 0, yM: 0 } },
+        }],
+      }],
+    }] },
+  })
+  expect(JSON.stringify(migrated.catalog)).not.toContain('lengthMm')
+  await page.reload()
+  await expect(page.locator('.drawing-heading')).toContainText('12,345 × 25,8 м')
+})
+
+test('imports the old JSON format, then exports the same project in metres', async ({ page }) => {
+  await page.goto('/#projects')
+  await page.getByLabel('Файл проекта JSON').setInputFiles({
+    name: 'legacy.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ version: 1, warehouse: legacyWarehouse })),
+  })
+  await expect(page.getByRole('heading', { name: legacyWarehouse.name })).toBeVisible()
+  await expect(page.getByText('12,345 × 25,8 м', { exact: false })).toBeVisible()
+  const pending = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Экспорт JSON' }).click()
+  const exported = JSON.parse(await readFile(await (await pending).path(), 'utf8'))
+  expect(exported).toMatchObject({
+    version: 2, warehouse: { id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
+      floors: [{ id: 'legacy-floor', lengthM: 12.345, widthM: 25.8 }],
+    }] },
+  })
 })

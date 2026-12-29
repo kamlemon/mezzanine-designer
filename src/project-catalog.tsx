@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Building2, FolderOpen, Grid2X2, Layers3, LayoutGrid, List, Pencil, Plus, Settings2, Trash2, Upload, X } from 'lucide-react'
-import { areaM2, createFloor, defaultDimensions, findFloor, floorsOf, newId, parseProjectFile, projectFile, validDimension } from './projects'
+import { areaM2, createFloor, defaultDimensions, findFloor, floorsOf, formatMetres, newId, parseProjectFile, projectFile, validDimension } from './projects'
 import type { Floor, Warehouse, Workspace } from './projects'
 import type { WorkspaceChange } from './project-storage'
 
@@ -20,11 +20,7 @@ function parseMetres(value: FormDataEntryValue | null) {
   const match = /^(\d+)(?:[,.](\d{1,3}))?$/.exec(String(value ?? '').trim())
   if (!match) return NaN
   const [, whole, fraction = ''] = match
-  return Number(whole) * 1000 + Number(fraction.padEnd(3, '0'))
-}
-
-function formatMetres(mm: number) {
-  return (mm / 1000).toLocaleString('ru', { useGrouping: false, maximumFractionDigits: 3 })
+  return (Number(whole) * 1000 + Number(fraction.padEnd(3, '0'))) / 1000
 }
 
 function formatDate(value: string) {
@@ -93,9 +89,9 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
     const name = String(values.get('name') ?? '').trim()
     const code = String(values.get('code') ?? '').trim().toUpperCase()
     const count = Number(values.get('count'))
-    const lengthMm = parseMetres(values.get('length'))
-    const widthMm = parseMetres(values.get('width'))
-    const dimensions = { lengthMm, widthMm }
+    const lengthM = parseMetres(values.get('length'))
+    const widthM = parseMetres(values.get('width'))
+    const dimensions = { lengthM, widthM }
     const kind = edit.kind
 
     void run(async () => {
@@ -103,7 +99,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
       if (kind === 'warehouse' && !/^[A-Z0-9_-]{1,32}$/.test(code)) throw new Error('Код склада должен содержать от 1 до 32 латинских букв, цифр, дефисов или подчёркиваний.')
       if (kind === 'block' && !edit.blockId && (!Number.isInteger(count) || count < 0 || count > 100)) throw new Error('Укажите от 0 до 100 этажей.')
       if ((kind === 'floor' && currentFloor?.layout.kind !== 'demo') || (kind === 'block' && !edit.blockId && count > 0)) {
-        if (!validDimension(lengthMm) || !validDimension(widthMm)) throw new Error('Введите размеры от 0,001 до 1 000 000 м, до трёх знаков после запятой.')
+        if (!validDimension(lengthM) || !validDimension(widthM)) throw new Error('Введите размеры от 0,001 до 1 000 000 м, до трёх знаков после запятой.')
       }
       const updatedAt = new Date().toISOString()
       const newWarehouseId = kind === 'warehouse' && !edit.warehouseId ? newId() : undefined
@@ -208,7 +204,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
         {block.floors.length === 0 && <p className="project-empty">В этом блоке пока нет этажей.</p>}
         {block.floors.map(floor => <div className="project-floor" key={floor.id}>
           <button className="floor-link" aria-label={'Открыть этаж ' + floor.name} onClick={() => openFloor(floor.id)}><Grid2X2 size={15}/><strong>{floor.name}</strong><ArrowUpRight size={15}/></button>
-          <small>{floor.lengthMm.toLocaleString('ru')} × {floor.widthMm.toLocaleString('ru')} мм · {areaM2(floor).toLocaleString('ru', { maximumFractionDigits: 6 })} м²</small>
+          <small>{formatMetres(floor.lengthM)} × {formatMetres(floor.widthM)} м · {areaM2(floor).toLocaleString('ru', { maximumFractionDigits: 6 })} м²</small>
           <div className="project-actions">
             <button className="icon-button" aria-label={'Редактировать этаж ' + floor.name} title="Редактировать этаж" onClick={() => start({ kind: 'floor', warehouseId: managed.id, blockId: block.id, floorId: floor.id })}><Pencil size={15}/></button>
             <button className="icon-button danger" aria-label={'Удалить этаж ' + floor.name} title="Удалить этаж" onClick={() => confirm({ warehouseId: managed.id, blockId: block.id, floorId: floor.id, label: floor.name, contents: 'Планировка этажа также будет удалена.' })}><Trash2 size={15}/></button>
@@ -254,8 +250,8 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
         {edit.kind === 'warehouse' && <label>Код склада<input name="code" required maxLength={32} placeholder="WH-01" defaultValue={currentWarehouse?.code}/></label>}
         {edit.kind === 'block' && !editing && <label>Количество этажей<input name="count" type="number" min="0" max="100" step="1" defaultValue="1" required/></label>}
         {((edit.kind === 'block' && !editing) || (edit.kind === 'floor' && currentFloor?.layout.kind !== 'demo')) && <div className="form-dimensions">
-          <label>Длина, м<input name="length" inputMode="decimal" defaultValue={formatMetres(currentFloor?.lengthMm ?? defaultDimensions.lengthMm)} required/></label>
-          <label>Ширина, м<input name="width" inputMode="decimal" defaultValue={formatMetres(currentFloor?.widthMm ?? defaultDimensions.widthMm)} required/></label>
+          <label>Длина, м<input name="length" inputMode="decimal" defaultValue={formatMetres(currentFloor?.lengthM ?? defaultDimensions.lengthM, false)} required/></label>
+          <label>Ширина, м<input name="width" inputMode="decimal" defaultValue={formatMetres(currentFloor?.widthM ?? defaultDimensions.widthM, false)} required/></label>
         </div>}
         {error && <p role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{editing ? 'Сохранить' : 'Создать'}</button>

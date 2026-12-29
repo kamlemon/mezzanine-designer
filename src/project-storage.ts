@@ -1,23 +1,38 @@
-import { seedWorkspace } from './projects'
+import { migrateWorkspace, seedWorkspace } from './projects'
 import type { Workspace } from './projects'
 
 let connection: Promise<IDBDatabase> | undefined
 const storeName = 'workspace'
 const key = 'catalog'
-const changes = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mezzanine-workspace-v1') : undefined
+const changes = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('mezzanine-workspace-v2') : undefined
 
 function openDatabase() {
   connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('mezzanine-designer', 1)
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore(storeName).add(seedWorkspace(), key)
+    let migrationError: Error | undefined
+    const request = indexedDB.open('mezzanine-designer', 2)
+    request.onupgradeneeded = event => {
+      if (event.oldVersion === 0) {
+        request.result.createObjectStore(storeName).add(seedWorkspace(), key)
+        return
+      }
+      const transaction = request.transaction!
+      const store = transaction.objectStore(storeName)
+      const read = store.get(key)
+      read.onsuccess = () => {
+        try {
+          store.put(migrateWorkspace(read.result), key)
+        } catch {
+          migrationError = new Error('Не удалось перевести размеры в метры. Исходные данные сохранены.')
+          transaction.abort()
+        }
+      }
     }
     request.onsuccess = () => {
       const db = request.result
       db.onversionchange = () => { db.close(); connection = undefined }
       resolve(db)
     }
-    request.onerror = () => reject(new Error('Не удалось открыть хранилище проектов.'))
+    request.onerror = () => reject(migrationError ?? new Error('Не удалось открыть хранилище проектов.'))
     request.onblocked = () => reject(new Error('Закройте другие вкладки приложения и попробуйте снова.'))
   }).catch((error: unknown) => { connection = undefined; throw error })
   return connection
@@ -36,7 +51,7 @@ async function runTransaction(change?: WorkspaceChange): Promise<Workspace> {
     request.onsuccess = () => {
       try {
         const current = request.result as Workspace | undefined
-        if (current?.version !== 1) throw new Error('Версия хранилища проектов не поддерживается.')
+        if (current?.version !== 2) throw new Error('Версия хранилища проектов не поддерживается.')
         result = change ? change(current) : current
         if (change) store.put(result, key)
       } catch (error) {
