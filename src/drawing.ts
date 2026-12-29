@@ -1,3 +1,5 @@
+import { formatMetres } from './projects'
+
 export const rows = [150, 200, 270, 330, 415, 475, 560, 620, 692, 732].map((x, index) => ({
   id: 'R-' + String(index + 1).padStart(2, '0'),
   x,
@@ -66,27 +68,27 @@ export function drawPlan(c: CanvasRenderingContext2D, light: boolean, selected: 
       line(x, 57, x, 66, dim); line(x, 39, x, 48, dim)
       c.beginPath(); c.arc(x, 77, 9, 0, Math.PI * 2); c.strokeStyle = dim; c.stroke()
       label(String(i + 1), x, 77)
-      if (i) label('9 600', x - 72.5, 53)
+      if (i) label('9,6 м', x - 72.5, 53)
     })
     line(100, 61, 825, 61, dim, .8)
     line(100, 43, 416, 43, dim, .8); line(509, 43, 825, 43, dim, .8)
-    label('48 000', 462.5, 43, edge, 12)
+    label('48 м', 462.5, 43, edge, 12)
     ys.forEach((y, i) => {
       c.beginPath(); c.arc(76, y, 9, 0, Math.PI * 2); c.strokeStyle = dim; c.stroke()
       label('АБВГ'[i], 76, y)
       line(51, y, 59, y, dim)
-      if (i) { c.save(); c.translate(47, y - 65); c.rotate(-Math.PI / 2); label('8 600', 0, 0); c.restore() }
+      if (i) { c.save(); c.translate(47, y - 65); c.rotate(-Math.PI / 2); label('8,6 м', 0, 0); c.restore() }
     })
     line(55, 105, 55, 495, dim, .8)
     line(32, 105, 32, 270, dim, .8); line(32, 330, 32, 495, dim, .8)
-    c.save(); c.translate(32, 300); c.rotate(-Math.PI / 2); label('25 800', 0, 0, edge, 12); c.restore()
+    c.save(); c.translate(32, 300); c.rotate(-Math.PI / 2); label('25,8 м', 0, 0, edge, 12); c.restore()
   }
 
   if (visible[2]) {
     const zone = light ? '#456c6b' : '#659a9b'
     rect(103, 289, 719, 39, zone, light ? '#d9e8e7' : '#1c282d')
     hatch(104, 290, 717, 37, light ? '#c1d9d8' : '#30454a', 9)
-    label('ПОПЕРЕЧНЫЙ ПРОХОД · 2 600', 462, 309, light ? '#355d60' : '#91b5b5', 11)
+    label('ПОПЕРЕЧНЫЙ ПРОХОД · 2,6 м', 462, 309, light ? '#355d60' : '#91b5b5', 11)
     rect(113, 127, 25, 341, zone)
     hatch(114, 128, 23, 339, zone, 10)
     rect(769, 125, 43, 149, zone)
@@ -121,11 +123,11 @@ export function drawPlan(c: CanvasRenderingContext2D, light: boolean, selected: 
       }
       line(row.x, 478, row.x + row.width, 478, accent, .8)
       for (const x of [row.x, row.x + row.width]) line(x, 474, x, 482, accent, .8)
-      label('2 120', row.x + 16, 486, accent, 8)
+      label('2,12 м', row.x + 16, 486, accent, 8)
       if (zoom >= 1.24) {
         line(row.x - 9, 145, row.x - 9, 283, accent, .8)
         c.save(); c.translate(row.x - 14, 214); c.rotate(-Math.PI / 2)
-        label('9 130', 0, 0, accent, 9); c.restore()
+        label('9,13 м', 0, 0, accent, 9); c.restore()
       }
     }
     if (i % 2 === 0) {
@@ -157,7 +159,7 @@ export function drawPlan(c: CanvasRenderingContext2D, light: boolean, selected: 
   label('5 м', 481, 551)
 }
 
-const rack = { width: 2700, depth: 1100, height: 3200 }
+export const rackDimensions = { width: 2.7, depth: 1.1, height: 3.2 }
 export const rackLevels = [4, 4, 4, 4, 3, 3, 1].map((cells, index) => ({
   number: index + 1,
   label: 'Полка ' + (index + 1),
@@ -165,8 +167,8 @@ export const rackLevels = [4, 4, 4, 4, 3, 3, 1].map((cells, index) => ({
 }))
 
 function rackGeometry(projection: Projection) {
-  const width = (projection === 'Сбоку' ? rack.depth : rack.width) * .13
-  const height = (projection === 'Сверху' ? rack.depth : rack.height) * .13
+  const width = (projection === 'Сбоку' ? rackDimensions.depth : rackDimensions.width) * 130
+  const height = (projection === 'Сверху' ? rackDimensions.depth : rackDimensions.height) * 130
   const left = 450 - width / 2
   const top = 300 - height / 2
   const cap = 7
@@ -261,9 +263,32 @@ export function drawRack(c: CanvasRenderingContext2D, projection: Projection, li
   }
 
   path([[left, top - 10], [left, top - 30], [left, top - 22], [right, top - 22], [right, top - 30], [right, top - 10]])
-  label(projection === 'Сбоку' ? '1 100' : '2 700', 450, top - 33)
+  label(formatMetres(projection === 'Сбоку' ? rackDimensions.depth : rackDimensions.width) + ' м', 450, top - 33)
   path([[left - 10, top], [left - 34, top], [left - 34, bottom], [left - 10, bottom]])
   c.save(); c.translate(left - 44, 300); c.rotate(-Math.PI / 2)
-  label(projection === 'Сверху' ? '1 100' : '3 200', 0, 0)
+  label(formatMetres(projection === 'Сверху' ? rackDimensions.depth : rackDimensions.height) + ' м', 0, 0)
   c.restore()
+}
+
+export function floorPreviewBounds(lengthM: number, widthM: number) {
+  const scale = Math.min(725 / lengthM, 390 / widthM)
+  const width = lengthM * scale
+  const height = widthM * scale
+  return { x: 462.5 - width / 2, y: 300 - height / 2, width, height, scale }
+}
+
+export function drawFloorPreview(c: CanvasRenderingContext2D, light: boolean, lengthM: number, widthM: number) {
+  const { x, y, width, height } = floorPreviewBounds(lengthM, widthM)
+  c.fillStyle = light ? '#e5ebee' : '#1c2129'
+  c.fillRect(x, y, width, height)
+  c.strokeStyle = light ? '#566375' : '#87929d'
+  c.lineWidth = 1
+  c.strokeRect(x, y, width, height)
+  c.beginPath()
+  c.moveTo(x - 5, y + height); c.lineTo(x + 5, y + height)
+  c.moveTo(x, y + height - 5); c.lineTo(x, y + height + 5)
+  c.stroke()
+  c.fillStyle = light ? '#4e5968' : '#a9b5c3'
+  c.font = '10px monospace'
+  c.fillText('0,0', x - 9, y + height + 18)
 }

@@ -46,17 +46,15 @@ test('drawing controls change the canvas and inspector', async ({ page }) => {
   expect((await download).suggestedFilename()).toBe('mezzanine-plan.png')
 })
 
-test('project catalog supports list view and a session-only demo project', async ({ page }, testInfo) => {
+test('project catalog supports plan thumbnails and list view', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/#projects')
   await expect(page.getByRole('heading', { name: 'Проекты' })).toBeVisible()
+  await expect(page.getByLabel('Технический план мезонина')).toHaveCount(2)
   await page.screenshot({ path: testInfo.outputPath('projects.png') })
   await page.getByRole('button', { name: 'Таблица' }).click()
   await expect(page.getByLabel('Технический план мезонина')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Новый склад' }).click()
-  await page.getByLabel('Название склада').fill('Демо-склад')
-  await page.getByRole('button', { name: 'Создать', exact: true }).click()
-  await page.getByRole('button', { name: /Демо-склад/ }).click()
+  await page.getByRole('button', { name: /^Логистический центр Север/ }).click()
   await expect(page.getByRole('heading', { name: 'План мезонина' })).toBeVisible()
 })
 
