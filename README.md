@@ -1,2 +1,22 @@
-# mezzanine-designer
-Professional warehouse mezzanine design studio
+# MEZZANINE — Engineering Design Studio
+
+Этап 0. Интерактивный визуальный прототип проектирования складских мезонинов.
+
+```sh
+npm ci
+npm run dev
+```
+
+Корневой адрес открывает редактор демонстрационного этажа. Раздел «Проекты» доступен через логотип или маршрут `/#projects`. Конструктор стеллажа доступен через верхнюю панель или маршрут `/#rack`.
+
+Горячие клавиши редактора — **V** (выбор), **H** (перемещение), **M** (измерение на плане), **0** (вписать чертёж).
+
+```sh
+npm run build
+npx playwright install chromium
+npm test
+```
+
+В облачной среде с системным Chromium можно запустить `MEZZANINE_CHROMIUM=/usr/bin/chromium npm test`. Скриншоты находятся в `test-results/`.
+
+Полное техническое задание — [SPEC.md](SPEC.md). Состояние этапа — [PROGRESS.md](PROGRESS.md).
