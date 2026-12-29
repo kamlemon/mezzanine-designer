@@ -16,6 +16,17 @@ type Props = {
   preview: (floor: Floor) => ReactNode
 }
 
+function parseMetres(value: FormDataEntryValue | null) {
+  const match = /^(\d+)(?:[,.](\d{1,3}))?$/.exec(String(value ?? '').trim())
+  if (!match) return NaN
+  const [, whole, fraction = ''] = match
+  return Number(whole) * 1000 + Number(fraction.padEnd(3, '0'))
+}
+
+function formatMetres(mm: number) {
+  return (mm / 1000).toLocaleString('ru', { useGrouping: false, maximumFractionDigits: 3 })
+}
+
 function formatDate(value: string) {
   return new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
@@ -82,8 +93,8 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
     const name = String(values.get('name') ?? '').trim()
     const code = String(values.get('code') ?? '').trim().toUpperCase()
     const count = Number(values.get('count'))
-    const lengthMm = Number(values.get('length'))
-    const widthMm = Number(values.get('width'))
+    const lengthMm = parseMetres(values.get('length'))
+    const widthMm = parseMetres(values.get('width'))
     const dimensions = { lengthMm, widthMm }
     const kind = edit.kind
 
@@ -92,7 +103,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
       if (kind === 'warehouse' && !/^[A-Z0-9_-]{1,32}$/.test(code)) throw new Error('Код склада должен содержать от 1 до 32 латинских букв, цифр, дефисов или подчёркиваний.')
       if (kind === 'block' && !edit.blockId && (!Number.isInteger(count) || count < 0 || count > 100)) throw new Error('Укажите от 0 до 100 этажей.')
       if ((kind === 'floor' && currentFloor?.layout.kind !== 'demo') || (kind === 'block' && !edit.blockId && count > 0)) {
-        if (!validDimension(lengthMm) || !validDimension(widthMm)) throw new Error('Введите целые положительные размеры в миллиметрах, до 1 000 000 000.')
+        if (!validDimension(lengthMm) || !validDimension(widthMm)) throw new Error('Введите размеры от 0,001 до 1 000 000 м, до трёх знаков после запятой.')
       }
       const updatedAt = new Date().toISOString()
       const newWarehouseId = kind === 'warehouse' && !edit.warehouseId ? newId() : undefined
@@ -243,8 +254,8 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
         {edit.kind === 'warehouse' && <label>Код склада<input name="code" required maxLength={32} placeholder="WH-01" defaultValue={currentWarehouse?.code}/></label>}
         {edit.kind === 'block' && !editing && <label>Количество этажей<input name="count" type="number" min="0" max="100" step="1" defaultValue="1" required/></label>}
         {((edit.kind === 'block' && !editing) || (edit.kind === 'floor' && currentFloor?.layout.kind !== 'demo')) && <div className="form-dimensions">
-          <label>Длина, мм<input name="length" type="number" min="1" max="1000000000" step="1" defaultValue={currentFloor?.lengthMm ?? defaultDimensions.lengthMm} required/></label>
-          <label>Ширина, мм<input name="width" type="number" min="1" max="1000000000" step="1" defaultValue={currentFloor?.widthMm ?? defaultDimensions.widthMm} required/></label>
+          <label>Длина, м<input name="length" inputMode="decimal" defaultValue={formatMetres(currentFloor?.lengthMm ?? defaultDimensions.lengthMm)} required/></label>
+          <label>Ширина, м<input name="width" inputMode="decimal" defaultValue={formatMetres(currentFloor?.widthMm ?? defaultDimensions.widthMm)} required/></label>
         </div>}
         {error && <p role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{editing ? 'Сохранить' : 'Создать'}</button>
