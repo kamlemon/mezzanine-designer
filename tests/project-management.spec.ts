@@ -50,7 +50,7 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.getByRole('button', { name: 'Открыть этаж Хранение' }).click()
   await expect(page.getByRole('heading', { name: 'План мезонина' })).toBeVisible()
   await expect(page.locator('.drawing-heading')).toContainText('20,125 × 10 м · 201,25 м²')
-  await expect(page.getByRole('button', { name: 'Стеллажные ряды' })).toHaveCount(0)
+  await expect(page.getByText('Ряд R-04', { exact: true })).toHaveCount(0)
   const floorUrl = page.url()
   await page.reload()
   await expect(page.locator('.drawing-heading')).toContainText('20,125 × 10 м · 201,25 м²')
@@ -93,7 +93,7 @@ test('project JSON restores data and rejects duplicate or malformed imports', as
   expect(file.suggestedFilename()).toBe('EX-01.json')
   const path = await file.path()
   const exported = JSON.parse(await readFile(path, 'utf8'))
-  expect(exported.version).toBe(2)
+  expect(exported.version).toBe(3)
   expect(exported.warehouse.blocks[0].floors[0]).toMatchObject({ lengthM: 12.345, widthM: 25.8 })
   expect(exported.warehouse.blocks[0].floors[0]).not.toHaveProperty('lengthMm')
 
@@ -174,8 +174,8 @@ test('migrates the existing IndexedDB in place while preserving project links', 
     }
   }))
   expect(migrated).toMatchObject({
-    version: 2,
-    catalog: { version: 2, activeFloorId: 'legacy-floor', warehouses: [{
+    version: 3,
+    catalog: { version: 3, activeFloorId: 'legacy-floor', warehouses: [{
       id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
         id: 'legacy-block', floors: [{
           id: 'legacy-floor', lengthM: 12.345, widthM: 25.8, layout: { origin: { xM: 0, yM: 0 } },
@@ -201,7 +201,7 @@ test('imports the old JSON format, then exports the same project in metres', asy
   await page.getByRole('button', { name: 'Экспорт JSON' }).click()
   const exported = JSON.parse(await readFile(await (await pending).path(), 'utf8'))
   expect(exported).toMatchObject({
-    version: 2, warehouse: { id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
+    version: 3, warehouse: { id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
       floors: [{ id: 'legacy-floor', lengthM: 12.345, widthM: 25.8 }],
     }] },
   })

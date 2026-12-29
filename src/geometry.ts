@@ -1,0 +1,138 @@
+export type PointM = { x: number; y: number }
+export type Bounds = { minX: number; minY: number; maxX: number; maxY: number }
+export type Section = { id: string; lengthM: number }
+export type RackRow = { id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[] }
+
+export const maxSectionsPerRow = 5000
+export const roundM = (value: number) => Math.round(value * 1000) / 1000
+export const isMillimetre = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && roundM(value) === value
+export const validDimension = (value: unknown): value is number =>
+  isMillimetre(value) && value >= 0.001 && value <= 1_000_000
+
+export function parseMetres(value: FormDataEntryValue | null) {
+  const match = /^(-?)(\d+)(?:[,.](\d{1,3}))?$/.exec(String(value ?? '').trim())
+  if (!match) return NaN
+  const [, sign, whole, fraction = ''] = match
+  const metres = (Number(whole) * 1000 + Number(fraction.padEnd(3, '0'))) / 1000
+  return sign && metres ? -metres : metres
+}
+
+export function rowLength(row: RackRow) {
+  return roundM(row.sections.reduce((sum, section) => sum + section.lengthM, 0))
+}
+
+export function distributeSections(lengthM: number, count: number, existing: Section[], newId: () => string): Section[] {
+  const mm = Math.round(lengthM * 1000)
+  if (!validDimension(lengthM) || !Number.isInteger(count) || count < 1 || count > maxSectionsPerRow || mm < count) {
+    throw new Error('Укажите от 1 до 5 000 секций. На каждую секцию должно приходиться минимум 0,001 м.')
+  }
+  const base = Math.floor(mm / count)
+  const remainder = mm % count
+  return Array.from({ length: count }, (_, i) => ({
+    id: existing[i]?.id ?? newId(),
+    lengthM: (base + (i < remainder ? 1 : 0)) / 1000,
+  }))
+}
+
+export function rowPoint(row: RackRow, along: number, across: number): PointM {
+  const angle = row.angle * Math.PI / 180
+  return { x: row.xM + along * Math.cos(angle) - across * Math.sin(angle), y: row.yM + along * Math.sin(angle) + across * Math.cos(angle) }
+}
+
+export function rowCorners(row: RackRow, from = 0, to = rowLength(row)) {
+  return [rowPoint(row, from, 0), rowPoint(row, to, 0), rowPoint(row, to, row.depthM), rowPoint(row, from, row.depthM)]
+}
+
+export function boundsOf(points: PointM[]): Bounds {
+  return {
+    minX: Math.min(...points.map(p => p.x)), minY: Math.min(...points.map(p => p.y)),
+    maxX: Math.max(...points.map(p => p.x)), maxY: Math.max(...points.map(p => p.y)),
+  }
+}
+
+export const boundsOverlap = (a: Bounds, b: Bounds) =>
+  a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY
+
+export function rowWithin(row: RackRow, lengthM: number, widthM: number) {
+  const bounds = boundsOf(rowCorners(row))
+  const e = 1e-8
+  return bounds.minX >= -e && bounds.minY >= -e && bounds.maxX <= lengthM + e && bounds.maxY <= widthM + e
+}
+
+export function hitRow(row: RackRow, point: PointM) {
+  const dx = point.x - row.xM
+  const dy = point.y - row.yM
+  const angle = row.angle * Math.PI / 180
+  const along = dx * Math.cos(angle) + dy * Math.sin(angle)
+  const across = -dx * Math.sin(angle) + dy * Math.cos(angle)
+  if (along < 0 || along > rowLength(row) || across < 0 || across > row.depthM) return undefined
+  let end = 0
+  return row.sections.find(section => {
+    end = roundM(end + section.lengthM)
+    return along <= end
+  })
+}
+
+export function rectanglesOverlap(a: PointM[], b: PointM[]) {
+  const axes = [a, b].flatMap(([start, next, , last]) => [
+    { x: next.x - start.x, y: next.y - start.y },
+    { x: last.x - start.x, y: last.y - start.y },
+  ])
+  return axes.every(axis => {
+    const magnitude = Math.hypot(axis.x, axis.y)
+    const project = (point: PointM) => (axis.x * point.x + axis.y * point.y) / magnitude
+    const ap = a.map(project), bp = b.map(project)
+    return Math.min(Math.max(...ap), Math.max(...bp)) - Math.max(Math.min(...ap), Math.min(...bp)) > 1e-8
+  })
+}
+
+export function rowConflicts(rows: RackRow[]) {
+  const conflicts = new Set<string>()
+  const entries = rows.map(row => {
+    const corners = rowCorners(row)
+    return { row, corners, bounds: boundsOf(corners) }
+  }).sort((a, b) => a.bounds.minX - b.bounds.minX)
+  for (let i = 0; i < entries.length; i++) {
+    const a = entries[i]
+    for (let j = i + 1; j < entries.length; j++) {
+      const b = entries[j]
+      if (b.bounds.minX >= a.bounds.maxX) break
+      if (!boundsOverlap(a.bounds, b.bounds)) continue
+      if (rectanglesOverlap(a.corners, b.corners)) { conflicts.add(a.row.id); conflicts.add(b.row.id) }
+    }
+  }
+  return conflicts
+}
+
+export type Guide = { axis: 'x' | 'y'; target: number; from: number; to: number }
+
+export function placement(row: RackRow, otherRows: RackRow[], lengthM: number, widthM: number, tolerance: number, snap: boolean) {
+  const bounds = boundsOf(rowCorners(row))
+  const others = otherRows.map(item => boundsOf(rowCorners(item)))
+  const targetsX = [0, lengthM, ...others.flatMap(b => [b.minX, b.maxX])]
+  const targetsY = [0, widthM, ...others.flatMap(b => [b.minY, b.maxY])]
+  function align(axis: Guide['axis'], edges: number[], targets: number[]) {
+    let edge = edges[0], target = targets[0], best = Infinity
+    for (const candidate of edges) for (const guide of targets) {
+      if (Math.abs(guide - candidate) < best) {
+        best = Math.abs(guide - candidate); edge = candidate; target = guide
+      }
+    }
+    const offset = snap && best <= tolerance ? target - edge : 0
+    const guide = { axis, target, from: edge + offset, to: target }
+    return { offset, guide }
+  }
+  const x = align('x', [bounds.minX, bounds.maxX], targetsX)
+  const y = align('y', [bounds.minY, bounds.maxY], targetsY)
+  return { row: { ...row, xM: roundM(row.xM + x.offset), yM: roundM(row.yM + y.offset) }, guides: [x.guide, y.guide] }
+}
+
+export function wallOffset(row: RackRow, wall: 'left' | 'right' | 'bottom' | 'top', offset: number, lengthM: number, widthM: number): RackRow {
+  const b = boundsOf(rowCorners(row))
+  const dx = wall === 'left' ? offset - b.minX : wall === 'right' ? lengthM - offset - b.maxX : 0
+  const dy = wall === 'bottom' ? offset - b.minY : wall === 'top' ? widthM - offset - b.maxY : 0
+  // Round toward the floor interior so a fractional rotated extent cannot cross the wall.
+  const inside = (value: number, end: boolean) => (end ? Math.floor(value * 1000 + 1e-7) : Math.ceil(value * 1000 - 1e-7)) / 1000
+  return { ...row, xM: dx ? inside(row.xM + dx, wall === 'right') : row.xM, yM: dy ? inside(row.yM + dy, wall === 'top') : row.yM }
+}

@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Building2, FolderOpen, Grid2X2, Layers3, LayoutGrid, List, Pencil, Plus, Settings2, Trash2, Upload, X } from 'lucide-react'
-import { areaM2, createFloor, defaultDimensions, findFloor, floorsOf, formatMetres, newId, parseProjectFile, projectFile, validDimension } from './projects'
+import { areaM2, createFloor, defaultDimensions, findFloor, floorsOf, formatMetres, newId, parseProjectFile, projectFile, validDimension, warehouseIds } from './projects'
 import type { Floor, Warehouse, Workspace } from './projects'
+import { parseMetres, rowWithin } from './geometry'
 import type { WorkspaceChange } from './project-storage'
 
 type Edit = { kind: 'warehouse' | 'block' | 'floor'; warehouseId?: string; blockId?: string; floorId?: string }
@@ -14,13 +15,6 @@ type Props = {
   openFloor: (id: string) => void
   change: (update: WorkspaceChange) => Promise<Workspace>
   preview: (floor: Floor) => ReactNode
-}
-
-function parseMetres(value: FormDataEntryValue | null) {
-  const match = /^(\d+)(?:[,.](\d{1,3}))?$/.exec(String(value ?? '').trim())
-  if (!match) return NaN
-  const [, whole, fraction = ''] = match
-  return (Number(whole) * 1000 + Number(fraction.padEnd(3, '0'))) / 1000
 }
 
 function formatDate(value: string) {
@@ -121,7 +115,12 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
           else {
             const floor = requireFloor(block, edit.floorId)
             floor.name = name
-            if (floor.layout.kind !== 'demo') Object.assign(floor, dimensions)
+            if (floor.layout.kind === 'geometry') {
+              if (floor.layout.rows.some(row => !rowWithin(row, lengthM, widthM))) {
+                throw new Error('Новые размеры этажа оставляют ряды за его границами.')
+              }
+              Object.assign(floor, dimensions)
+            }
           }
         }
         warehouse.updatedAt = updatedAt
@@ -169,9 +168,8 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
       const warehouse = parseProjectFile(await file.text())
       await change(data => {
         if (data.warehouses.some(item => item.code.toUpperCase() === warehouse.code.toUpperCase())) throw new Error('Проект с таким кодом склада уже существует. Импорт ничего не изменил.')
-        const existingIds = data.warehouses.flatMap(item => [item.id, ...item.blocks.map(block => block.id), ...floorsOf(item).map(floor => floor.id)])
-        const ids = new Set(existingIds)
-        if ([warehouse.id, ...warehouse.blocks.map(block => block.id), ...floorsOf(warehouse).map(floor => floor.id)].some(id => ids.has(id))) {
+        const ids = new Set(data.warehouses.flatMap(warehouseIds))
+        if (warehouseIds(warehouse).some(id => ids.has(id))) {
           throw new Error('В файле есть идентификаторы существующего проекта. Импорт ничего не изменил.')
         }
         data.warehouses.push(warehouse)

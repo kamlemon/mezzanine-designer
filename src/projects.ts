@@ -1,15 +1,18 @@
-export type FloorLayout = { kind: 'empty' | 'demo'; origin: { xM: number; yM: number } }
+import { isMillimetre, maxSectionsPerRow, rowLength, rowWithin, validDimension } from './geometry'
+import type { RackRow } from './geometry'
+
+export { validDimension } from './geometry'
+
+type Origin = { xM: number; yM: number }
+export type FloorLayout = { kind: 'geometry'; origin: Origin; rows: RackRow[] } | { kind: 'demo'; origin: Origin }
 export type Floor = { id: string; name: string; lengthM: number; widthM: number; layout: FloorLayout }
 export type Block = { id: string; name: string; floors: Floor[] }
 export type Warehouse = { id: string; code: string; name: string; updatedAt: string; blocks: Block[]; lastFloorId?: string }
-export type Workspace = { version: 2; warehouses: Warehouse[]; activeFloorId?: string }
+export type Workspace = { version: 3; warehouses: Warehouse[]; activeFloorId?: string }
 
 export const defaultDimensions = { lengthM: 48, widthM: 25.8 }
-export const validDimension = (value: unknown): value is number =>
-  typeof value === 'number' && value >= 0.001 && value <= 1_000_000 && Math.round(value * 1000) / 1000 === value
-
 export function createFloor(name: string, dimensions = defaultDimensions): Floor {
-  return { id: newId(), name, ...dimensions, layout: { kind: 'empty', origin: { xM: 0, yM: 0 } } }
+  return { id: newId(), name, ...dimensions, layout: { kind: 'geometry', origin: { xM: 0, yM: 0 }, rows: [] } }
 }
 
 export function newId() {
@@ -32,7 +35,7 @@ export function seedWorkspace(): Workspace {
       blocks: [{ id: slug + '-block', name: 'Блок А', floors: [floor] }],
     }
   })
-  return { version: 2, warehouses, activeFloorId: 'north-floor' }
+  return { version: 3, warehouses, activeFloorId: 'north-floor' }
 }
 
 export function findFloor(warehouses: Warehouse[], floorId?: string) {
@@ -68,13 +71,13 @@ function asText(value: unknown, limit: number) {
   return value.trim()
 }
 
-export const projectFile = (warehouse: Warehouse) => JSON.stringify({ version: 2, warehouse }, null, 2)
+export const projectFile = (warehouse: Warehouse) => JSON.stringify({ version: 3, warehouse }, null, 2)
 
 export function parseProjectFile(contents: string): Warehouse {
   let payload: Record<string, unknown>
   try { payload = asRecord(JSON.parse(contents)) }
   catch { throw new Error('Выберите корректный файл проекта JSON.') }
-  if (payload.version !== 1 && payload.version !== 2) throw new Error('Версия файла проекта не поддерживается.')
+  if (payload.version !== 1 && payload.version !== 2 && payload.version !== 3) throw new Error('Версия файла проекта не поддерживается.')
   return parseWarehouse(payload.warehouse, payload.version)
 }
 
@@ -82,7 +85,7 @@ function fromLegacyMillimetres(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value / 1000 : NaN
 }
 
-function parseWarehouse(value: unknown, version: 1 | 2): Warehouse {
+function parseWarehouse(value: unknown, version: 1 | 2 | 3): Warehouse {
   const source = asRecord(value)
   const ids = new Set<string>()
   function id(value: unknown) {
@@ -103,15 +106,34 @@ function parseWarehouse(value: unknown, version: 1 | 2): Warehouse {
       const widthM = version === 1 ? fromLegacyMillimetres(floor.widthMm) : floor.widthM
       const { kind } = layout
       if (!validDimension(lengthM) || !validDimension(widthM)) throw new Error('У этажа неверные размеры.')
-      if (kind !== 'empty' && kind !== 'demo') throw new Error('Неизвестный тип планировки.')
+      if (kind !== 'demo' && (version === 3 ? kind !== 'geometry' : kind !== 'empty')) throw new Error('Неизвестный тип планировки.')
       if (kind === 'demo' && (lengthM !== defaultDimensions.lengthM || widthM !== defaultDimensions.widthM)) {
         throw new Error('Размеры демонстрационной планировки не совпадают с шаблоном.')
       }
       const { xM, yM } = version === 1 ? { xM: origin.xMm, yM: origin.yMm } : origin
       if (xM !== 0 || yM !== 0) throw new Error('Неподдерживаемое начало координат этажа.')
+      const floorId = id(floor.id)
+      const floorOrigin = { xM: 0, yM: 0 }
+      const rows = kind !== 'geometry' ? [] : asList(layout.rows).map(value => {
+        const row = asRecord(value)
+        const { xM, yM, depthM, angle } = row
+        if (!isMillimetre(xM) || !isMillimetre(yM) || !validDimension(depthM) ||
+          !isMillimetre(angle) || angle < 0 || angle >= 360) throw new Error('Некорректная геометрия ряда.')
+        const rowId = id(row.id)
+        const items = asList(row.sections)
+        if (!items.length || items.length > maxSectionsPerRow) throw new Error('Недопустимое количество секций в ряду.')
+        const sections = items.map(value => {
+          const section = asRecord(value)
+          if (!validDimension(section.lengthM)) throw new Error('У секции неверная длина.')
+          return { id: id(section.id), lengthM: section.lengthM }
+        })
+        const result: RackRow = { id: rowId, name: asText(row.name, 100), xM, yM, depthM, angle, sections }
+        if (!validDimension(rowLength(result)) || !rowWithin(result, lengthM, widthM)) throw new Error('Ряд выходит за границы этажа.')
+        return result
+      })
       return {
-        id: id(floor.id), name: asText(floor.name, 100), lengthM, widthM,
-        layout: { kind, origin: { xM: 0, yM: 0 } },
+        id: floorId, name: asText(floor.name, 100), lengthM, widthM,
+        layout: kind === 'demo' ? { kind, origin: floorOrigin } : { kind: 'geometry', origin: floorOrigin, rows },
       } satisfies Floor
     })
     return { id: blockId, name: asText(block.name, 100), floors }
@@ -131,11 +153,19 @@ function parseWarehouse(value: unknown, version: 1 | 2): Warehouse {
 
 export function migrateWorkspace(value: unknown): Workspace {
   const source = asRecord(value)
-  if (source.version !== 1) throw new Error('Неизвестная версия данных для миграции.')
-  const warehouses = asList(source.warehouses).map(warehouse => parseWarehouse(warehouse, 1))
-  const workspace: Workspace = { version: 2, warehouses }
+  if (source.version !== 1 && source.version !== 2) throw new Error('Неизвестная версия данных для миграции.')
+  const version = source.version
+  const warehouses = asList(source.warehouses).map(warehouse => parseWarehouse(warehouse, version))
+  const workspace: Workspace = { version: 3, warehouses }
   if (typeof source.activeFloorId === 'string' && findFloor(warehouses, source.activeFloorId)) {
     workspace.activeFloorId = source.activeFloorId
   }
   return workspace
+}
+
+export function warehouseIds(warehouse: Warehouse) {
+  return [warehouse.id, ...warehouse.blocks.flatMap(block => [block.id, ...block.floors.flatMap(floor => [
+    floor.id,
+    ...(floor.layout.kind === 'geometry' ? floor.layout.rows.flatMap(row => [row.id, ...row.sections.map(section => section.id)]) : []),
+  ])])]
 }

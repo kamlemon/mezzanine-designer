@@ -179,3 +179,34 @@ h1, h2, p { margin: 0 }
   .floor-link { flex-basis: 100%; }
 }
 .drawing-heading .eyebrow { display: block; max-width: min(410px, 42vw); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.geometry-tools { z-index: 1; }
+.geometry-tools .icon-button { flex-shrink: 0; }
+.geometry-add { display: flex; align-items: center; gap: 5px; padding: 8px; border-radius: 4px; background: var(--accent-surface); color: var(--accent); }
+.geometry-add:hover { background: #472b51; }
+.geometry-inspector { overflow: auto; max-height: max(540px, calc(100dvh - 135px)); }
+.geometry-inspector .panel-title, .geometry-inspector .inspector-object { flex-shrink: 0; }
+.geometry-inspector .inspector-object strong { overflow-wrap: anywhere; }
+.geometry-properties dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 6px; margin: 0 0 11px; font-size: 11px; }
+.geometry-properties dt, .section-offset, .geometry-row-list small { color: var(--muted); }
+.geometry-properties dd { margin: 0; text-align: right; }
+.geometry-properties > .outline { width: 100%; margin-top: 5px; }
+.geometry-field { display: grid; gap: 7px; color: var(--muted); font-size: 11px; }
+form.geometry-field { margin-top: 10px; }
+.geometry-field input, .geometry-field select, .row-dialog select { width: 100%; min-width: 0; background: #101215; border: 1px solid var(--border); padding: 8px; border-radius: 4px; color: #eef0f2; font: inherit; }
+.geometry-field button { width: fit-content; }
+.geometry-row-list { max-height: 28vh; overflow-y: auto; }
+.geometry-row-list small { margin-left: auto; }
+.geometry-warnings { color: #f69090; }
+.geometry-warnings .layer { color: inherit; }
+.geometry-toast { max-width: calc(100% - 24px); white-space: normal; }
+.geometry-error { color: #ffabb0; border-color: #6b3b44; }
+.drawing.box, .drawing.place { cursor: crosshair; }
+.row-dialog { max-height: 92vh; }
+.row-dialog .primary { margin: 0; }
+@media (max-width: 1050px) { .geometry-tools { bottom: 56px; } }
+@media (max-width: 600px) {
+  .geometry-tools .icon-button { width: 29px; }
+  .geometry-tools .divider { margin: 0; }
+  .geometry-actions { top: 88px; }
+}

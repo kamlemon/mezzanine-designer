@@ -3,8 +3,10 @@ import { createRoot } from 'react-dom/client'
 import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Plus, Ruler, Settings2, Sun } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import '@fontsource-variable/inter'
-import { accentInk, drawFloorPreview, drawPlan, drawRack, floorPreviewBounds, layers, rackDimensions, rackLevelAt, rackLevels, rows } from './drawing'
+import { accentInk, drawPlan, drawRack, layers, rackDimensions, rackLevelAt, rackLevels, rows } from './drawing'
 import type { Projection } from './drawing'
+import { GeometryCanvas, initialCamera } from './geometry-canvas'
+import { GeometryEditor, geometryLayers } from './geometry-editor'
 import { ProjectCatalog } from './project-catalog'
 import { areaM2, defaultDimensions, findFloor, floorsOf, formatMetres } from './projects'
 import type { Floor, Workspace } from './projects'
@@ -21,6 +23,7 @@ const tools: { id: Tool; icon: LucideIcon; title: string; key: string }[] = [
   { id: 'measure', icon: Ruler, title: 'Измерение', key: 'M' },
 ]
 const allLayers = layers.map(() => true)
+const noSelection = new Set<string>()
 const formatArea = (floor: Floor) => areaM2(floor).toLocaleString('ru', { maximumFractionDigits: 6 })
 
 function routeFromHash() {
@@ -76,7 +79,6 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
     c.scale(scale, scale)
     if (rack) drawRack(c, projection, light, selected)
     else if (floor?.layout.kind === 'demo') drawPlan(c, light, selected, visible, zoom)
-    else if (floor) drawFloorPreview(c, light, floor.lengthM, floor.widthM)
     if (tool === 'measure' && measure.length) {
       const [from, to] = measure
       c.fillStyle = accentInk(light)
@@ -84,10 +86,8 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
       if (to) {
         c.strokeStyle = c.fillStyle; c.lineWidth = 1.5
         c.beginPath(); c.moveTo(from.x, from.y); c.lineTo(to.x, to.y); c.stroke()
-        const demo = floor?.layout.kind === 'demo'
-        const previewScale = floor && !demo ? floorPreviewBounds(floor.lengthM, floor.widthM).scale : 1
-        const metresX = demo ? defaultDimensions.lengthM / 725 : 1 / previewScale
-        const metresY = demo ? defaultDimensions.widthM / 390 : 1 / previewScale
+        const metresX = defaultDimensions.lengthM / 725
+        const metresY = defaultDimensions.widthM / 390
         const distance = Math.hypot((to.x - from.x) * metresX, (to.y - from.y) * metresY)
         c.font = '12px monospace'; c.fillText(formatMetres(distance) + ' м', (from.x + to.x) / 2 + 5, (from.y + to.y) / 2 - 9)
       }
@@ -142,6 +142,7 @@ function App({ initial }: { initial: Workspace }) {
   const rack = screen === 'rack'
   const floor = active?.floor
   const isDemo = floor?.layout.kind === 'demo'
+  const editingGeometry = screen === 'plan' && floor?.layout.kind === 'geometry'
   const selectedRow = isDemo ? rows.find(row => row.id === selected) : undefined
 
   async function change(update: WorkspaceChange) {
@@ -180,7 +181,7 @@ function App({ initial }: { initial: Workspace }) {
   }, [])
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey || event.altKey || screen === 'projects') return
+      if (editingGeometry || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey || event.altKey || screen === 'projects') return
       const item = tools.find(item => item.key.toLowerCase() === event.key.toLowerCase())
       if (item && !(rack && item.id === 'measure')) setTool(item.id)
       if (event.key === '0') fit()
@@ -188,7 +189,7 @@ function App({ initial }: { initial: Workspace }) {
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [screen, rack])
+  }, [screen, rack, editingGeometry])
   function exportDrawing() {
     const canvas = document.querySelector<HTMLCanvasElement>('.workspace canvas')
     if (!canvas) return
@@ -213,7 +214,10 @@ function App({ initial }: { initial: Workspace }) {
     {storageError && <p className="storage-banner" role="alert">{storageError}</p>}
     {screen === 'projects' ? <ProjectCatalog workspace={workspace} managedId={route.screen === 'projects' ? route.id : undefined}
       manage={id => navigate('projects', id)} openFloor={openFloor} change={change}
-      preview={previewFloor => <Drawing rack={false} floor={previewFloor} projection="Фронт" selected="" visible={allLayers} light={false} grid zoom={1}
+      preview={previewFloor => previewFloor.layout.kind === 'geometry'
+        ? <GeometryCanvas floor={previewFloor} light={false} grid visible={allLayers} camera={initialCamera} tool="select" snap={false}
+          selected={noSelection} conflicts={noSelection} miniature/>
+        : <Drawing rack={false} floor={previewFloor} projection="Фронт" selected="" visible={allLayers} light={false} grid zoom={1}
         setZoom={setZoom} pan={{x:0,y:0}} setPan={setPan} tool="select" select={setSelected} miniature/>}/> : <>
       <div className="context">
         <IconButton icon={left ? PanelLeftClose : ChevronRight} label={left ? 'Свернуть навигатор' : 'Открыть навигатор'} action={() => setLeft(!left)}/>
@@ -239,14 +243,19 @@ function App({ initial }: { initial: Workspace }) {
                 </button>)}
               </div>
             })}
-          </div>}{!rack && isDemo && <div className="side-section"><div className="section-title"><Layers3 size={14}/> Слои чертежа</div>
-            {layers.map((layer, index) => <button className="layer" key={layer} aria-pressed={visible[index]} onClick={() => setVisible(visible.map((value, i) => i === index ? !value : value))}><i className={'layer-mark swatch-' + index}/>{layer}{visible[index] ? <Eye size={14}/> : <EyeOff size={14}/>}</button>)}
+          </div>}{!rack && (isDemo || editingGeometry) && <div className="side-section"><div className="section-title"><Layers3 size={14}/> Слои чертежа</div>
+            {(isDemo ? layers.map((name, index) => ({ index, name })) : geometryLayers).map(({ name: layer, index }) => <button className="layer" key={layer} aria-pressed={visible[index]} onClick={() => setVisible(visible.map((value, i) => i === index ? !value : value))}><i className={'layer-mark swatch-' + index}/>{layer}{visible[index] ? <Eye size={14}/> : <EyeOff size={14}/>}</button>)}
           </div>}</> : <div className="side-section"><div className="section-title">Стеллажи</div><button className="layer" onClick={() => navigate('rack', floor?.id)}><Box size={15}/> МЗ-2700 <ArrowRight size={14}/></button></div>}
           <div className="sidebar-footer"><Grid2X2 size={14}/> {rack ? '1 тип оборудования' : isDemo ? '1 этаж · 10 рядов' : 'Планировка этажа'}</div>
           <div className="resize" title="Ширина навигатора" onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => {
             if (event.currentTarget.hasPointerCapture(event.pointerId)) setPanelWidth(Math.min(330, Math.max(190, event.clientX)))
           }}/>
         </aside>}
+        {editingGeometry && floor && active ? <GeometryEditor key={floor.id} floor={floor} blockName={active.block.name}
+          showInspector={right} light={light} grid={grid} visible={visible} change={change}
+          toggleLight={() => setLight(!light)} toggleGrid={() => setGrid(!grid)}
+          showRows={() => setVisible(current => current.map((item, index) => index === 1 || item))}
+          showInspectorPanel={() => setRight(true)} exported={notice}/> : <>
         <section className={'workspace ' + (light ? 'light-workspace' : '')} aria-label="Область чертежа">
           <Drawing key={rack ? 'rack' : floor?.id} rack={rack} floor={floor} projection={projection} selected={rack ? shelf : selected} visible={visible} light={light} grid={grid} zoom={zoom} setZoom={setZoom} pan={pan} setPan={setPan} tool={tool} select={rack ? setShelf : setSelected}/>
           <div className="drawing-heading"><div className="eyebrow">{rack ? 'ОБОРУДОВАНИЕ / МЗ-2700' : (active ? active.block.name + ' / ' + active.floor.name : '').toLocaleUpperCase('ru')}</div><h1>{rack ? 'Секционный стеллаж' : 'План мезонина'}</h1><p>{rack ? Object.values(rackDimensions).map(value => formatMetres(value)).join(' × ') + ' м' : floor && formatMetres(floor.lengthM) + ' × ' + formatMetres(floor.widthM) + ' м · ' + formatArea(floor) + ' м²'}</p></div>
@@ -266,6 +275,7 @@ function App({ initial }: { initial: Workspace }) {
           </>}
           {rack && <button className="outline back-plan" onClick={() => navigate('plan', floor?.id)}><ArrowLeft size={14}/> Вернуться к плану</button>}
         </aside>}
+        </>}
       </div>
       <footer className="status"><span><i/> {rack || isDemo ? 'Демонстрационные данные' : 'Локальный проект'}</span><span>{rack ? 'Модель МЗ-2700' : floor?.name} <b>·</b> Единицы м</span></footer>
     </>}

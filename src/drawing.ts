@@ -269,26 +269,3 @@ export function drawRack(c: CanvasRenderingContext2D, projection: Projection, li
   label(formatMetres(projection === 'Сверху' ? rackDimensions.depth : rackDimensions.height) + ' м', 0, 0)
   c.restore()
 }
-
-export function floorPreviewBounds(lengthM: number, widthM: number) {
-  const scale = Math.min(725 / lengthM, 390 / widthM)
-  const width = lengthM * scale
-  const height = widthM * scale
-  return { x: 462.5 - width / 2, y: 300 - height / 2, width, height, scale }
-}
-
-export function drawFloorPreview(c: CanvasRenderingContext2D, light: boolean, lengthM: number, widthM: number) {
-  const { x, y, width, height } = floorPreviewBounds(lengthM, widthM)
-  c.fillStyle = light ? '#e5ebee' : '#1c2129'
-  c.fillRect(x, y, width, height)
-  c.strokeStyle = light ? '#566375' : '#87929d'
-  c.lineWidth = 1
-  c.strokeRect(x, y, width, height)
-  c.beginPath()
-  c.moveTo(x - 5, y + height); c.lineTo(x + 5, y + height)
-  c.moveTo(x, y + height - 5); c.lineTo(x, y + height + 5)
-  c.stroke()
-  c.fillStyle = light ? '#4e5968' : '#a9b5c3'
-  c.font = '10px monospace'
-  c.fillText('0,0', x - 9, y + height + 18)
-}
