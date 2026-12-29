@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
-import { boundsOf, hitRow, placement, rectangleFromCorners, rectangleFromEdge, rectanglesOverlap, roundM, rowConflicts, rowCorners } from './geometry'
+import { boundsOf, hitRow, placement, rectangleFromCorners, rectanglesOverlap, roundM, rowConflicts, rowCorners, streetAxis } from './geometry'
 import type { Bounds, Guide, PointM, RackRow, RowRectangle } from './geometry'
 import { paintGeometry, streetLabels, toMetres, toPixel } from './geometry-drawing'
 import type { Floor } from './projects'
 
-export type GeometryTool = 'select' | 'pan' | 'measure' | 'box' | 'place' | 'rectangle' | 'angled'
+export type GeometryTool = 'select' | 'pan' | 'measure' | 'box' | 'place' | 'rectangle'
 export type Camera = { zoom: number; pan: PointM }
 export const initialCamera: Camera = { zoom: 1, pan: { x: 0, y: 0 } }
 export const limitedZoom = (value: number) => Math.min(20, Math.max(.25, value))
@@ -13,9 +13,9 @@ export const limitedZoom = (value: number) => Math.min(20, Math.max(.25, value))
 type Props = {
   floor: Floor; light: boolean; grid: boolean; visible: boolean[]; camera: Camera
   setCamera?: (camera: Camera) => void; tool: GeometryTool; snap: boolean
-  selected: ReadonlySet<string>; sectionId?: string; conflicts: ReadonlySet<string>
-  select?: (ids: string[], sectionId?: string) => void
-  move?: (rows: RackRow[]) => void
+  selected: ReadonlySet<string>; sectionIds?: ReadonlySet<string>; conflicts: ReadonlySet<string>
+  select?: (ids: string[], sectionId?: string, toggleSection?: boolean) => void
+  move?: (rows: RackRow[]) => void; clone?: (rows: RackRow[]) => void
   editing?: boolean; preview?: RackRow; streetPreview?: RackRow[]; updateDraft?: (patch: Partial<RowRectangle>, done: boolean) => void
   miniature?: boolean
 }
@@ -23,22 +23,21 @@ type Gesture = { start: PointM } & (
   { kind: 'pan'; initial: Camera }
   | { kind: 'box'; additive: boolean }
   | { kind: 'rectangle'; origin: PointM }
-  | { kind: 'draft-move'; initial: RackRow }
-  | { kind: 'move'; rows: RackRow[]; hit: RackRow; section: string; alreadySelected: boolean }
+  | { kind: 'draft-move'; initial: RackRow; streetOrigin?: PointM }
+  | { kind: 'move'; rows: RackRow[]; hit: RackRow; section: string; alreadySelected: boolean; modifier?: boolean; clone?: boolean }
 )
 
-export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera, tool, snap, selected, sectionId, conflicts, select, move, editing, preview, streetPreview, updateDraft, miniature = false }: Props) {
+export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera, tool, snap, selected, sectionIds, conflicts, select, move, clone, editing, preview, streetPreview, updateDraft, miniature = false }: Props) {
   const ref = useRef<HTMLCanvasElement>(null)
   const gesture = useRef<Gesture | undefined>(undefined)
   const transient = useRef<RackRow[] | undefined>(undefined)
-  const angled = useRef<PointM[]>([])
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [draft, setDraft] = useState<RackRow[]>()
   const [guides, setGuides] = useState<Guide[]>([])
   const [box, setBox] = useState<Bounds>()
   const [measure, setMeasure] = useState<PointM[]>([])
   const rows = floor.layout.kind === 'geometry' ? floor.layout.rows : []
-  const ppm = Math.min(Math.max(1, size.width - (miniature ? 30 : 144)) / floor.lengthM, Math.max(1, size.height - (miniature ? 34 : 234)) / floor.widthM) * camera.zoom
+  const ppm = Math.min(Math.max(1, size.width - (miniature ? 30 : 190)) / floor.lengthM, Math.max(1, size.height - (miniature ? 34 : 234)) / floor.widthM) * camera.zoom
   const view = {
     x: size.width / 2 - floor.lengthM * ppm / 2 + camera.pan.x,
     y: size.height / 2 + floor.widthM * ppm / 2 + camera.pan.y + (miniature ? 0 : 14),
@@ -64,7 +63,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     canvas.addEventListener('wheel', handleWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', handleWheel)
   }, [setCamera, size, camera])
-  useEffect(() => { angled.current = []; setMeasure([]); clearGesture() }, [tool, floor.id, editing])
+  useEffect(() => { setMeasure([]); clearGesture() }, [tool, floor.id, editing])
 
   useEffect(() => {
     if (!size.width || !size.height) return
@@ -76,12 +75,13 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     context.scale(dpr, dpr)
     const moved = new Map(draft?.map(row => [row.id, row]))
     if (preview) moved.set(preview.id, preview)
-    const candidates = rows.map(row => moved.get(row.id) ?? row)
+    const streetPreviewIds = new Set(streetPreview?.map(row => row.id))
+    const candidates = rows.filter(row => !streetPreviewIds.has(row.id)).map(row => moved.get(row.id) ?? row)
     if (preview && !rows.some(row => row.id === preview.id)) candidates.push(preview)
     if (streetPreview) candidates.push(...streetPreview)
     const drawnConflicts = draft || preview || streetPreview ? rowConflicts(candidates) : conflicts
-    paintGeometry(context, { floor, view, viewport: size, light, visible, selected, sectionId, draft, preview, streetPreview, guides, conflicts: drawnConflicts, marquee: box, measure, miniature })
-  }, [floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionId, draft, preview, streetPreview, guides, conflicts, box, measure, miniature, rows])
+    paintGeometry(context, { floor, view, viewport: size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts: drawnConflicts, marquee: box, measure, miniature })
+  }, [floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts, box, measure, miniature, rows])
 
   function clearGesture() {
     gesture.current = undefined
@@ -116,23 +116,22 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       updateDraft?.({ xM: roundM(point.x), yM: roundM(point.y) }, true)
     } else if (tool === 'rectangle') {
       gesture.current = { kind: 'rectangle', start, origin: point }
-    } else if (tool === 'angled') {
-      const [a, b] = angled.current
-      if (!a) {
-        angled.current = [point]
-        updateDraft?.({ xM: roundM(point.x), yM: roundM(point.y) }, false)
-      } else {
-        const rectangle = rectangleFromEdge(a, b ?? point, b ? point : preview?.depthM ?? 1)
-        if (!rectangle) return
-        if (!b) angled.current = [a, point]
-        updateDraft?.(rectangle, Boolean(b))
-        if (b) angled.current = []
-      }
     } else if (tool === 'box') {
       gesture.current = { kind: 'box', start, additive: event.shiftKey }
       setBox(boundsOf([start, start]))
     } else if (editing) {
       if (preview && hitRow(preview, point)) gesture.current = { kind: 'draft-move', start, initial: preview }
+      const axis = streetPreview && streetAxis(streetPreview)
+      const first = streetPreview?.[0]
+      if (first && axis) {
+        const angle = axis.angle * Math.PI / 180
+        const dx = point.x - axis.start.x, dy = point.y - axis.start.y
+        const along = dx * Math.cos(angle) + dy * Math.sin(angle)
+        const across = -dx * Math.sin(angle) + dy * Math.cos(angle)
+        if (along >= 0 && along <= Math.hypot(axis.end.x - axis.start.x, axis.end.y - axis.start.y) && Math.abs(across) <= axis.halfWidth) {
+          gesture.current = { kind: 'draft-move', start, initial: first, streetOrigin: axis.start }
+        }
+      }
     } else {
       const match = visible[1] && rows.reduceRight<{ row: RackRow; section: string } | undefined>((hit, row) => {
         if (hit) return hit
@@ -141,7 +140,8 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       }, undefined)
       if (!match) { select?.([]); return }
       const alreadySelected = selected.has(match.row.id)
-      if (event.shiftKey) {
+      const modifier = event.metaKey || event.ctrlKey
+      if (event.shiftKey && !modifier) {
         select?.(alreadySelected ? [...selected].filter(id => id !== match.row.id) : [...selected, match.row.id])
         return
       }
@@ -151,8 +151,9 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
         const streetIds = new Set(group.flatMap(row => row.street ? [row.street.id] : []))
         for (const row of rows) if (row.street && streetIds.has(row.street.id) && !group.includes(row)) group.push(row)
       }
-      gesture.current = { kind: 'move', start, rows: group, hit: match.row, section: match.section, alreadySelected }
-      if (!alreadySelected) select?.([match.row.id], match.section)
+      const copy = Boolean(modifier && match.row.street && pairedIds.size === 2 && [...pairedIds].every(id => selected.has(id)) && !sectionIds?.size)
+      gesture.current = { kind: 'move', start, rows: copy ? group.filter(row => pairedIds.has(row.id)) : group, hit: match.row, section: match.section, alreadySelected, modifier, clone: copy }
+      if (!alreadySelected && !modifier) select?.([match.row.id], match.section)
     }
     if (gesture.current) {
       event.preventDefault()
@@ -163,15 +164,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   function motion(event: PointerEvent<HTMLCanvasElement>) {
     const current = gesture.current
     const end = pointer(event)
-    if (!current) {
-      if (tool === 'angled') {
-        const [a, b] = angled.current
-        const point = toMetres(view, end)
-        const rectangle = a && rectangleFromEdge(a, b ?? point, b ? point : preview?.depthM ?? 1)
-        if (rectangle) updateDraft?.(rectangle, false)
-      }
-      return
-    }
+    if (!current) return
     const dx = end.x - current.start.x, dy = end.y - current.start.y
     if (current.kind === 'pan') {
       setCamera?.({ zoom: current.initial.zoom, pan: { x: current.initial.pan.x + dx, y: current.initial.pan.y + dy } })
@@ -181,11 +174,15 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       const rectangle = rectangleFromCorners(current.origin, toMetres(view, end))
       if (rectangle) updateDraft?.(rectangle, false)
     } else if (current.kind === 'draft-move') {
+      if (current.streetOrigin) {
+        updateDraft?.({ xM: roundM(current.streetOrigin.x + dx / ppm), yM: roundM(current.streetOrigin.y - dy / ppm) }, false)
+        return
+      }
       const row = { ...current.initial, xM: current.initial.xM + dx / ppm, yM: current.initial.yM - dy / ppm }
       const aligned = placement(row, rows.filter(item => item.id !== row.id), floor.lengthM, floor.widthM, 8 / ppm, snap)
       updateDraft?.({ xM: aligned.row.xM, yM: aligned.row.yM }, false)
       setGuides(aligned.guides)
-    } else if (transient.current || Math.hypot(dx, dy) >= 3) {
+    } else if ((!current.modifier || current.clone) && (transient.current || Math.hypot(dx, dy) >= 3)) {
       const ids = new Set(current.rows.map(row => row.id))
       const others = rows.filter(row => !ids.has(row.id))
       const moved = { ...current.hit, xM: current.hit.xM + dx / ppm, yM: current.hit.yM - dy / ppm }
@@ -206,8 +203,8 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       if (rectangle && Math.hypot(end.x - current.start.x, end.y - current.start.y) >= 3) updateDraft?.(rectangle, true)
     }
     if (current.kind === 'move') {
-      if (transient.current) move?.(transient.current)
-      else select?.([current.hit.id], current.section)
+      if (transient.current) (current.clone ? clone : move)?.(transient.current)
+      else select?.([current.hit.id], current.section, current.modifier)
     }
     if (current.kind === 'box') {
       const { minX, minY, maxX, maxY } = boundsOf([current.start, pointer(event)])
@@ -224,7 +221,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     className={'drawing ' + (grid ? 'grid ' : '') + (light ? 'light ' : '') + (miniature ? 'miniature' : tool)}
     onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={clearGesture} onLostPointerCapture={clearGesture}
   />
-    {!miniature && !editing && visible[1] && !draft && streetLabels(rows, view).map(label =>
+    {!miniature && !editing && visible[1] && !draft && streetLabels(rows, view, floor, size).map(label =>
       label.x > 0 && label.x < size.width && label.y > 0 && label.y < size.height &&
       <button key={label.id + ':' + label.index} type="button" className="street-map-target"
         aria-label={label.label + (label.bottom ? ' · нижняя подпись' : ' · верхняя подпись')}

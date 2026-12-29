@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { distributeSections, hitRow, placement, rowConflicts, rowLength, rowWithin, wallOffset } from '../src/geometry'
+import { streetDraftFromRows, streetRows } from '../src/street-draft'
 import type { RackRow } from '../src/geometry'
 
 async function openUserFloor(page: Page) {
@@ -17,7 +18,7 @@ async function openUserFloor(page: Page) {
   await page.getByLabel('Длина, м').fill('24')
   await page.getByLabel('Ширина, м').fill('12')
   await page.getByRole('button', { name: 'Создать', exact: true }).click()
-  await page.getByRole('button', { name: 'Открыть этаж Этаж 01' }).click()
+  await page.getByRole('button', { name: 'Открыть этаж Этаж 1' }).click()
   await expect(page.getByRole('heading', { name: 'План мезонина' })).toBeVisible()
 }
 
@@ -27,15 +28,15 @@ async function startRow(page: Page, name: string, values: { x?: string; y?: stri
   for (const [label, value] of [
     ['Координата X, м', values.x ?? '1,5'],
     ['Координата Y, м', values.y ?? '2'],
-    ['Длина ряда, м', values.length ?? '7,001'],
+    ['Длина секции, м', values.length ?? '2,334'],
     ['Количество секций', values.count ?? '3'],
-    ['Поворот, °', values.angle ?? '0'],
   ]) await page.getByLabel(label, { exact: true }).fill(value)
+  await page.getByLabel('Ориентация').selectOption(values.angle ?? '0')
 }
 
 async function planCoordinates(page: Page) {
   const b = (await page.getByLabel('Технический план мезонина').boundingBox())!
-  const ppm = Math.min((b.width - 144) / 24, (b.height - 234) / 12)
+  const ppm = Math.min((b.width - 190) / 24, (b.height - 234) / 12)
   const originX = b.x + b.width / 2 - 12 * ppm
   const originY = b.y + b.height / 2 + 6 * ppm + 14
   return (x: number, y: number) => [originX + x * ppm, originY - y * ppm] as const
@@ -49,6 +50,11 @@ async function expectRowFields(page: Page, fields: Record<string, string | RegEx
   const form = page.getByRole('complementary', { name: 'Изменить ряд' })
   for (const [label, value] of Object.entries(fields)) await expect(form.getByLabel(label, { exact: true })).toHaveValue(value)
   await form.getByRole('button', { name: 'Закрыть' }).click()
+}
+
+async function savePlan(page: Page) {
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'К редактированию' })).toBeVisible()
 }
 
 async function projectFileFromUI(page: Page) {
@@ -76,6 +82,18 @@ test('distributes exact millimetres, handles rotation, boundaries and snapping',
   expect(placement({ ...row, xM: 1.042 }, [], 10, 10, .1, false).row.xM).toBe(1.042)
 })
 
+test('places neighboring streets back to back with zero clearance', () => {
+  let index = 0
+  const nextId = () => 'id-' + index++
+  const draft = { id: 'a', name: 'Улица 01', x: '6', y: '2', angle: '90', count: '6',
+    width: '1,2', depth: '1', gap: '3', between: '0', parity: 'left', neighbour: '', direction: 'right', reverse: false } as const
+  const first = streetRows(draft, [], nextId)
+  const second = streetRows({ ...draft, id: 'b', name: 'Улица 02', neighbour: 'a' }, first, nextId)
+  expect(second[0].xM - second[0].depthM).toBe(first[1].xM)
+  expect(rowConflicts([...first, ...second]).size).toBe(0)
+  expect(streetDraftFromRows(second, [...first, ...second], false)?.between).toBe('0')
+})
+
 test('creates exact rows, edits sections, aligns to wall and neighbour, and persists geometry', async ({ page }, testInfo) => {
   await openUserFloor(page)
   const floorUrl = page.url()
@@ -90,9 +108,9 @@ test('creates exact rows, edits sections, aligns to wall and neighbour, and pers
   await page.getByLabel('Начало секции, м').fill('2,5')
   await page.getByLabel('Длина секции, м').fill('2,25')
   await page.getByRole('button', { name: 'Применить параметры секции' }).click()
-  await expectRowFields(page, { 'Длина ряда, м': '7,083', 'Глубина ряда, м': '1,2' })
+  await expectRowFields(page, { 'Длина секции, м': '2,5', 'Глубина секции, м': '1,2' })
 
-  await startRow(page, 'Ряд у стены', { length: '4', count: '2', y: '6' })
+  await startRow(page, 'Ряд у стены', { length: '2', count: '2', y: '6' })
   await page.getByLabel('Размещение', { exact: true }).selectOption('wall')
   await page.getByLabel('Стена', { exact: true }).selectOption('right')
   await page.getByLabel('Отступ, м').fill('0,503')
@@ -110,10 +128,11 @@ test('creates exact rows, edits sections, aligns to wall and neighbour, and pers
   await expect(footer(page)).toContainText('2 РЯД.')
   await page.getByRole('button', { name: 'Повторить (Ctrl+Shift+Z)', exact: true }).click()
   await expect(footer(page)).toContainText('3 РЯД.')
+  await savePlan(page)
   await page.reload()
   await expect(footer(page)).toContainText('3 РЯД. · 7 СЕКЦ.')
   await page.screenshot({ path: testInfo.outputPath('editor.png') })
-  await page.getByRole('button', { name: 'Этаж 02', exact: true }).click()
+  await page.getByRole('button', { name: 'Этаж 2', exact: true }).click()
   await expect(footer(page)).toContainText('0 РЯД. · 0 СЕКЦ.')
   await page.goto(floorUrl)
 
@@ -122,7 +141,7 @@ test('creates exact rows, edits sections, aligns to wall and neighbour, and pers
   const projectRows = exported.warehouse.blocks[0].floors[0].layout.rows
   expect(projectRows[0]).toMatchObject({
     name: 'Ряд А', xM: 1.5, yM: 2, depthM: 1.2,
-    sections: [{ lengthM: 2.5 }, { lengthM: 2.25 }, { lengthM: 2.333 }],
+    sections: [{ lengthM: 2.5 }, { lengthM: 2.25 }, { lengthM: 2.334 }],
   })
   expect(exported.warehouse.blocks[0].floors[1].layout.rows).toEqual([])
   expect(new Set(projectRows.flatMap((row: RackRow) => [row.id, ...row.sections.map(section => section.id)])).size).toBe(10)
@@ -131,7 +150,7 @@ test('creates exact rows, edits sections, aligns to wall and neighbour, and pers
   await page.getByLabel('Файл проекта JSON').setInputFiles({
     name: 'geometry.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported)),
   })
-  await page.getByRole('button', { name: 'Открыть этаж Этаж 01' }).click()
+  await page.getByRole('button', { name: 'Открыть этаж Этаж 1' }).click()
   await expect(footer(page)).toContainText('3 РЯД. · 7 СЕКЦ.')
 })
 
@@ -142,14 +161,14 @@ test('rejects invalid input and bounds, allows precise rotation, and flags overl
   await add.click()
   await expect(page.getByRole('alert')).toContainText('выходит за границы')
   await page.getByLabel('Координата X, м').fill('2')
-  await page.getByLabel('Длина ряда, м').fill('0,002')
+  await page.getByLabel('Длина секции, м').fill('0,0005')
   await add.click()
-  await expect(page.getByRole('alert')).toContainText('минимум 0,001 м')
-  await page.getByLabel('Длина ряда, м').fill('6')
-  await page.getByLabel('Поворот, °').fill('90')
+  await expect(page.getByRole('alert')).toContainText('не менее 0,001 м')
+  await page.getByLabel('Длина секции, м').fill('2')
+  await page.getByLabel('Ориентация').selectOption('90')
   await add.click()
-  await expectRowFields(page, { 'Поворот, °': '90' })
-  await startRow(page, 'Пересечение', { x: '1', y: '2', length: '5' })
+  await expectRowFields(page, { 'Ориентация': '90' })
+  await startRow(page, 'Пересечение', { x: '1', y: '2', length: '1,667' })
   await add.click()
   await expect(inspector(page)).toContainText('Пересечения · 2 ряд.')
   await page.getByRole('button', { name: 'Пересечение', exact: true }).click()
@@ -161,7 +180,7 @@ test('rejects invalid input and bounds, allows precise rotation, and flags overl
 
 test('places on canvas, drags and selects with a marquee, with restorable edits', async ({ page }, testInfo) => {
   await openUserFloor(page)
-  await startRow(page, 'На плане', { length: '4', count: '2' })
+  await startRow(page, 'На плане', { length: '2', count: '2' })
   await page.getByRole('button', { name: 'Указать на плане' }).click()
   const canvas = page.getByLabel('Технический план мезонина')
   let pixel = await planCoordinates(page)
@@ -177,9 +196,9 @@ test('places on canvas, drags and selects with a marquee, with restorable edits'
   await page.mouse.move(...pixel(6, 4.5), { steps: 6 })
   await page.mouse.up()
   await expectRowFields(page, { 'Координата X, м': /^(?:4,9\d+|5(?:,0\d+)?)$/, 'Координата Y, м': /^(?:3,9\d+|4(?:,0\d+)?)$/ })
-  await expect(page.getByRole('status')).toContainText('Геометрия сохранена')
+  await expect(footer(page)).toContainText('1 РЯД.')
   await page.screenshot({ path: testInfo.outputPath('selected.png') })
-  await startRow(page, 'Второй', { length: '3', x: '10', y: '6' })
+  await startRow(page, 'Второй', { length: '1', x: '10', y: '6' })
   await page.getByRole('button', { name: 'Добавить ряд' }).click()
   await page.getByRole('button', { name: 'Выделение рамкой (B)' }).click()
   await page.mouse.move(...pixel(2, 8))
@@ -192,8 +211,10 @@ test('places on canvas, drags and selects with a marquee, with restorable edits'
   await expect(footer(page)).toContainText('0 РЯД.')
   await page.keyboard.press('Control+z')
   await expect(footer(page)).toContainText('2 РЯД.')
-  await page.getByRole('button', { name: 'Стеллажные ряды' }).click()
-  await expect(page.getByRole('button', { name: 'Стеллажные ряды' })).toHaveAttribute('aria-pressed', 'false')
+  await page.getByText('Слои чертежа', { exact: true }).click()
+  await page.getByRole('checkbox', { name: 'Стеллажные ряды' }).uncheck()
+  await expect(page.getByRole('checkbox', { name: 'Стеллажные ряды' })).not.toBeChecked()
+  await page.getByText('Слои чертежа', { exact: true }).click()
   await page.getByRole('button', { name: 'Тема чертежа' }).click()
   await expect(canvas).toHaveClass(/light/)
 })
@@ -214,9 +235,10 @@ test('opens schema 2 floors as editable, rejects an invalid resize and malformed
   await page.getByLabel('Файл проекта JSON').setInputFiles(file(prior))
   await page.getByRole('button', { name: 'Открыть этаж Существующий этаж' }).click()
   await expect(footer(page)).toContainText('0 РЯД.')
-  await startRow(page, 'Дальний ряд', { x: '15', length: '4' })
+  await startRow(page, 'Дальний ряд', { x: '15', length: '1,3' })
   await page.getByRole('button', { name: 'Добавить ряд' }).click()
   await expect(footer(page)).toContainText('1 РЯД.')
+  await savePlan(page)
   const exported = await projectFileFromUI(page)
   await page.getByRole('button', { name: 'Редактировать этаж Существующий этаж' }).click()
   await page.getByLabel('Длина, м', { exact: true }).fill('15')
@@ -256,11 +278,11 @@ test('keeps the row editor beside the plan and synchronizes a dragged rectangle 
   await page.mouse.down()
   await page.mouse.move(...pixel(7, 7), { steps: 10 })
   const decimals = async (label: string) => Number((await panel.getByLabel(label, { exact: true }).inputValue()).replace(',', '.'))
-  await expect.poll(() => decimals('Длина ряда, м')).toBeCloseTo(5, 1)
-  await expect.poll(() => decimals('Глубина ряда, м')).toBeCloseTo(2, 1)
+  await expect.poll(() => decimals('Длина секции, м')).toBeCloseTo(1.25, 1)
+  await expect.poll(() => decimals('Глубина секции, м')).toBeCloseTo(2, 1)
   await expect.poll(() => decimals('Координата X, м')).toBeCloseTo(7, 1)
   await expect.poll(() => decimals('Координата Y, м')).toBeCloseTo(2, 1)
-  await expect(panel.getByLabel('Поворот, °')).toHaveValue('90')
+  await expect(panel.getByLabel('Ориентация')).toHaveValue('90')
   await expect(panel.getByLabel('Количество секций')).toHaveValue('4')
   await page.mouse.up()
   await page.screenshot({ path: testInfo.outputPath('live-rectangle.png') })
@@ -269,26 +291,23 @@ test('keeps the row editor beside the plan and synchronizes a dragged rectangle 
   await expect(footer(page)).toContainText('1 РЯД. · 4 СЕКЦ.')
 })
 
-test('derives angle and depth from three points and discards an unsaved draft', async ({ page }, testInfo) => {
+test('discards unsaved edits and renaming when leaving the editor', async ({ page }) => {
   await openUserFloor(page)
-  await page.getByRole('button', { name: 'Ряд', exact: true }).click()
-  const panel = page.getByRole('complementary', { name: 'Новый ряд' })
-  await panel.getByRole('button', { name: 'Под углом', exact: true }).click()
-  const pixel = await planCoordinates(page)
-  await page.mouse.click(...pixel(5, 3))
-  await page.mouse.click(...pixel(9, 6))
-  await page.mouse.move(...pixel(7.8, 7.6))
-  const decimals = async (label: string) => Number((await panel.getByLabel(label, { exact: true }).inputValue()).replace(',', '.'))
-  await expect.poll(() => decimals('Поворот, °')).toBeCloseTo(36.87, 0)
-  await expect.poll(() => decimals('Длина ряда, м')).toBeCloseTo(5, 1)
-  await expect.poll(() => decimals('Глубина ряда, м')).toBeCloseTo(2, 1)
-  await page.mouse.click(...pixel(7.8, 7.6))
-  await page.screenshot({ path: testInfo.outputPath('live-angled.png') })
-  await page.keyboard.press('Escape')
-  await expect(panel).toHaveCount(0)
-  await expect(footer(page)).toContainText('0 РЯД.')
-  await page.reload()
-  await expect(footer(page)).toContainText('0 РЯД.')
+  await startRow(page, 'Сохраняемый ряд')
+  await page.getByRole('button', { name: 'Добавить ряд' }).click()
+  await savePlan(page)
+  await page.getByRole('button', { name: 'К редактированию' }).click()
+  await startRow(page, 'Несохранённый ряд', { x: '2', y: '6' })
+  await page.getByRole('button', { name: 'Добавить ряд' }).click()
+  await page.getByRole('button', { name: 'Переименовать этаж' }).click()
+  await page.getByLabel('Имя этажа', { exact: true }).fill('Временное имя')
+  await page.getByRole('button', { name: 'Сохранить имя этажа' }).click()
+  await expect(footer(page)).toContainText('2 РЯД.')
+  await page.getByRole('button', { name: 'Не сохранять' }).click()
+  await expect(page.getByRole('button', { name: 'К редактированию' })).toBeVisible()
+  await expect(footer(page)).toContainText('1 РЯД.')
+  await expect(page.locator('.context-title')).toContainText('Этаж 1')
+  await expect(inspector(page)).toHaveText('Детализация')
 })
 
 test('creates consecutive streets, labels both ends, and deletes one numbered rack with layout-independent undo', async ({ page }, testInfo) => {
@@ -302,7 +321,7 @@ test('creates consecutive streets, labels both ends, and deletes one numbered ra
   await page.getByLabel('Всего стеллажей').fill('7')
   await page.getByLabel('Координата X, м').fill('8')
   await page.getByLabel('Координата Y, м').fill('2')
-  await page.getByLabel('Ширина стеллажа, м').fill('1,2')
+  await page.getByLabel('Длина секции, м').fill('1,2')
   await page.getByRole('button', { name: 'Добавить улицу' }).click()
   await expect(footer(page)).toContainText('1 УЛ. · 2 РЯД. · 7 СЕКЦ.')
   await expect(page.getByRole('button', { name: 'Улица 01 · верхняя подпись' })).toBeVisible()
@@ -327,11 +346,11 @@ test('creates consecutive streets, labels both ends, and deletes one numbered ra
   await expect(page.getByRole('button', { name: 'Удалить стеллаж 2', exact: true })).toBeVisible()
   await page.mouse.click(...point(6, 3.8))
   await expect(page.getByRole('button', { name: 'Удалить стеллаж 3', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Режим просмотра', exact: true }).click()
+  await savePlan(page)
   await expect(page.getByRole('button', { name: 'Улица', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /^Удалить стеллаж/ })).toHaveCount(0)
   await page.getByRole('button', { name: 'Улица 01 · нижняя подпись' }).click()
-  await expect(inspector(page)).toContainText('Стеллажи · 6')
+  await expect(inspector(page)).toHaveText('Детализация')
   await page.screenshot({ path: testInfo.outputPath('street-view.png') })
   await page.getByRole('button', { name: 'К редактированию', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Улица', exact: true })).toBeEnabled()
@@ -354,4 +373,58 @@ test('creates consecutive streets, labels both ends, and deletes one numbered ra
   await expect(footer(page)).toContainText('2 УЛ. · 4 РЯД. · 14 СЕКЦ.')
   await expect(page.getByRole('button', { name: 'Улица 02 · нижняя подпись' })).toBeVisible()
 
+})
+
+test('moves and edits a street draft, copies by keyboard or modifier drag, and removes several racks', async ({ page }, testInfo) => {
+  await openUserFloor(page)
+  await page.getByRole('button', { name: 'Улица', exact: true }).click()
+  const draft = page.getByRole('complementary', { name: 'Новая улица' })
+  await draft.getByLabel('Координата X, м').fill('6')
+  await draft.getByLabel('Координата Y, м').fill('2')
+  await draft.getByLabel('Всего стеллажей').fill('6')
+  await draft.getByLabel('Нумерация', { exact: true }).selectOption('reverse')
+  const draftPoint = await planCoordinates(page)
+  await page.mouse.move(...draftPoint(6, 3))
+  await page.mouse.down()
+  await page.mouse.move(...draftPoint(7, 4), { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(async () => Number((await draft.getByLabel('Координата X, м').inputValue()).replace(',', '.'))).toBeCloseTo(7, 1)
+  await expect.poll(async () => Number((await draft.getByLabel('Координата Y, м').inputValue()).replace(',', '.'))).toBeCloseTo(3, 1)
+  await page.screenshot({ path: testInfo.outputPath('street-draft.png') })
+  await draft.getByRole('button', { name: 'Добавить улицу' }).click()
+  const firstLabel = page.getByRole('button', { name: 'Улица 01 · нижняя подпись' })
+  await firstLabel.click()
+  await page.getByRole('button', { name: 'Изменить улицу' }).click()
+  const editing = page.getByRole('complementary', { name: 'Изменить улицу' })
+  await expect(editing.getByLabel('Нумерация', { exact: true })).toHaveValue('reverse')
+  await editing.getByLabel('Координата X, м').fill('7')
+  await editing.getByLabel('Координата Y, м').fill('3')
+  await editing.getByRole('button', { name: 'Применить изменения улицы' }).click()
+  await firstLabel.click()
+  await page.keyboard.press('Control+c')
+  await page.keyboard.press('Control+v')
+  await expect(draft).toBeVisible()
+  await draft.getByLabel('Координата X, м').fill('14')
+  await draft.getByRole('button', { name: 'Добавить улицу' }).click()
+  await expect(footer(page)).toContainText('2 УЛ. · 4 РЯД. · 12 СЕКЦ.')
+  const point = await planCoordinates(page)
+  await firstLabel.click()
+  await page.keyboard.down('Control')
+  await page.mouse.move(...point(5, 3.6))
+  await page.mouse.down()
+  await page.mouse.move(...point(5, 8.6), { steps: 10 })
+  await page.mouse.up()
+  await page.keyboard.up('Control')
+  await expect(footer(page)).toContainText('3 УЛ. · 6 РЯД. · 18 СЕКЦ.')
+  await page.mouse.click(...point(5, 3.6))
+  await expect(page.getByRole('button', { name: 'Удалить стеллаж 5' })).toBeVisible()
+  await page.keyboard.down('Control')
+  await page.mouse.click(...point(9, 3.6))
+  await page.keyboard.up('Control')
+  await expect(inspector(page)).toContainText('Выбрано стеллажей · 2')
+  await page.getByRole('button', { name: 'Удалить выбранные стеллажи' }).click()
+  await expect(footer(page)).toContainText('16 СЕКЦ.')
+  await savePlan(page)
+  await page.reload()
+  await expect(footer(page)).toContainText('3 УЛ. · 6 РЯД. · 16 СЕКЦ.')
 })

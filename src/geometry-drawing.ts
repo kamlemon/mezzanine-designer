@@ -7,32 +7,67 @@ export type View = { x: number; y: number; ppm: number }
 export const toPixel = (view: View, p: PointM) => ({ x: view.x + p.x * view.ppm, y: view.y - p.y * view.ppm })
 export const toMetres = (view: View, p: PointM) => ({ x: (p.x - view.x) / view.ppm, y: (view.y - p.y) / view.ppm })
 
-export function streetLabels(rows: RackRow[], view: View) {
-  return [...groupStreets(rows)].flatMap(([id, pair]) => {
-    const axis = streetAxis(pair)
-    if (!axis || !pair[0].street) return []
+type LabelSide = 'top' | 'bottom' | 'left' | 'right'
+type PlanLabel = { id: string; index: number; bottom: boolean; label: string; width: number; rowIds: string[]
+  x: number; y: number; side: LabelSide; anchor: PointM; fontSize: number }
+
+export function streetLabels(rows: RackRow[], view: View, bounds: { lengthM: number; widthM: number }, viewport: { width: number; height: number }) {
+  const groups = groupStreets(rows)
+  for (const row of rows) if (!row.street) groups.set(row.id, [row])
+  const lanes = new Map<LabelSide, PlanLabel[]>()
+  for (const [id, group] of groups) {
+    const row = group[0]
+    const axis = streetAxis(group) ?? { start: rowPoint(row, 0, row.depthM / 2), end: rowPoint(row, rowLength(row), row.depthM / 2) }
     const a = toPixel(view, axis.start), b = toPixel(view, axis.end)
-    const length = Math.hypot(b.x - a.x, b.y - a.y)
-    if (length < 16) return []
-    const dx = (b.x - a.x) / length * 16, dy = (b.y - a.y) / length * 16
-    const name = pair[0].street.name
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 10) continue
+    const vertical = Math.abs(b.y - a.y) >= Math.abs(b.x - a.x)
+    const name = row.street?.name ?? row.name
     const label = name.startsWith('Улица ') ? name : 'Улица ' + name
-    const width = Math.min(196, Math.max(62, label.length * 7 + 16))
-    const points = [{ x: a.x - dx, y: a.y - dy }, { x: b.x + dx, y: b.y + dy }]
-    const bottom = points[0].y >= points[1].y ? 0 : 1
-    return points.map((point, index) => ({ ...point, id, index, bottom: index === bottom, label, width, rowIds: pair.map(row => row.id) }))
-  })
+    const width = Math.min(148, Math.max(66, label.length * 6.6 + 17))
+    const fontSize = Math.max(9, Math.min(12, (width - 16) / Math.max(1, Math.min(25, label.length)) * 1.65))
+    for (const [index, anchor] of [a, b].entries()) {
+      const bottom = vertical ? anchor.y >= (index ? a.y : b.y) : index === 0
+      const side = bottom ? 'bottom' : 'top'
+      const lane = lanes.get(side) ?? []
+      lane.push({ ...anchor, id, index, bottom, label, width, rowIds: group.map(item => item.id), side, anchor, fontSize })
+      lanes.set(side, lane)
+    }
+  }
+  const result: PlanLabel[] = []
+  for (const [side, labels] of lanes) {
+    const vertical = side === 'top' || side === 'bottom'
+    const limit = vertical ? viewport.width : viewport.height
+    const frame = side === 'top' ? view.y - bounds.widthM * view.ppm : side === 'bottom' ? view.y :
+      side === 'left' ? view.x : view.x + bounds.lengthM * view.ppm
+    const sign = side === 'top' || side === 'left' ? -1 : 1
+    const radialLimit = vertical ? viewport.height : viewport.width
+    const ends: number[] = []
+    const key = vertical ? 'x' : 'y'
+    for (const label of labels.sort((first, second) => first[key] - second[key])) {
+      const half = vertical ? label.width / 2 : 11
+      const radialHalf = vertical ? 11 : label.width / 2
+      if (label[key] < -half || label[key] > limit + half) continue
+      const desired = Math.min(limit - half - 4, Math.max(half + 4, label[key]))
+      let lane = ends.findIndex(end => end <= desired - half - 5)
+      if (lane < 0) lane = ends.length
+      const radial = frame + sign * (radialHalf + (side === 'top' ? 43 : 10) + lane * (vertical ? 26 : 153))
+      if (radial - radialHalf < 1 || radial + radialHalf > radialLimit - 1) continue
+      ends[lane] = desired + half
+      result.push({ ...label, [key]: desired, [vertical ? 'y' : 'x']: radial })
+    }
+  }
+  return result
 }
 
 type DrawingOptions = {
   floor: Floor; view: View; viewport: { width: number; height: number }; light: boolean
-  visible: boolean[]; selected: ReadonlySet<string>; sectionId?: string
+  visible: boolean[]; selected: ReadonlySet<string>; sectionIds?: ReadonlySet<string>
   draft?: RackRow[]; preview?: RackRow; streetPreview?: RackRow[]; conflicts: ReadonlySet<string>; guides: Guide[]
   marquee?: Bounds; measure: PointM[]; miniature: boolean
 }
 
 export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptions) {
-  const { floor, view, viewport, light, visible, selected, sectionId, conflicts, draft, preview, streetPreview, guides, marquee, measure, miniature } = options
+  const { floor, view, viewport, light, visible, selected, sectionIds, conflicts, draft, preview, streetPreview, guides, marquee, measure, miniature } = options
   const p = (point: PointM) => toPixel(view, point)
   const edge = light ? '#485866' : '#8295a7'
   const dim = light ? '#506176' : '#9aabba'
@@ -47,7 +82,7 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     c.strokeStyle = color; c.stroke()
   }
   function text(value: string, x: number, y: number, color = dim, size = 11, outlined = false) {
-    c.font = size + 'px monospace'; c.fillStyle = color
+    c.font = size + 'px "Proxima Nova", "Inter Variable", sans-serif'; c.fillStyle = color
     c.textAlign = 'center'; c.textBaseline = 'middle'
     if (outlined) {
       c.lineWidth = 3; c.strokeStyle = light ? '#e5ebee' : '#1c252d'
@@ -110,7 +145,8 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
 
   const stored = floor.layout.kind === 'geometry' ? floor.layout.rows : []
   const moved = new Map(draft?.map(row => [row.id, row]))
-  const items = stored.map(row => moved.get(row.id) ?? row)
+  const previewIds = new Set(streetPreview?.map(row => row.id))
+  const items = stored.filter(row => !previewIds.has(row.id)).map(row => moved.get(row.id) ?? row)
   if (preview) {
     const index = items.findIndex(row => row.id === preview.id)
     if (index >= 0) items[index] = preview
@@ -128,7 +164,7 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     const invalid = conflicts.has(row.id) || b.minX < view.x - .01 || b.maxX > view.x + width + .01 ||
       b.minY < top - .01 || b.maxY > view.y + .01
     const color = invalid ? danger : active ? accent : edge
-    const fill = isPreview ? (light ? '#b77bd445' : '#ba7be73d') : (light ? '#a6b0bd44' : '#8d9da733')
+    const fill = isPreview ? (light ? '#d9c4e7' : '#3a294c') : (light ? '#c1cbd8' : '#303b47')
     if (isPreview) c.setLineDash([6, 3])
     const hasGaps = row.sections.some(section => section.removed)
     if (!hasGaps) polygon(corners, color, fill)
@@ -140,7 +176,7 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
         const end = start + section.lengthM
         if (section.removed) { start = end; return }
         if (hasGaps) polygon(rowCorners(row, start, end), color, fill)
-        if (sectionId === section.id) polygon(rowCorners(row, start, end), accent, light ? '#a863c44a' : '#be71de66')
+        if (sectionIds?.has(section.id)) polygon(rowCorners(row, start, end), accent, light ? '#a863c44a' : '#be71de66')
         if (index > 0) line(p(rowPoint(row, start, 0)), p(rowPoint(row, start, row.depthM)), color)
         if (!miniature && section.lengthM * view.ppm >= 15 && row.depthM * view.ppm >= 11) {
           const center = p(rowPoint(row, (start + end) / 2, row.depthM / 2))
@@ -149,16 +185,13 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
         start = end
       })
     }
-    if (!miniature && !row.street && (b.maxX - b.minX >= 30 || active)) {
-      text(row.name.length > 26 ? row.name.slice(0, 25) + '…' : row.name, (b.minX + b.maxX) / 2, b.minY - 8, color, 11, true)
-    }
     if (active && !hasGaps) {
       c.fillStyle = color
       corners.map(p).forEach(handle => c.fillRect(handle.x - 2, handle.y - 2, 4, 4))
     }
   }
 
-  if (visible[1] && !miniature) for (const label of streetLabels(items, view)) {
+  if (visible[1] && !miniature) for (const label of streetLabels(items, view, floor, viewport)) {
     const active = label.rowIds.every(id => selected.has(id)) || label.rowIds.some(id => streetPreviewIds.has(id))
     c.beginPath()
     c.roundRect(label.x - label.width / 2, label.y - 11, label.width, 22, 4)
@@ -166,7 +199,25 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     c.fill()
     c.strokeStyle = active ? accent : dim
     c.stroke()
-    text(label.label.length > 25 ? label.label.slice(0, 24) + '…' : label.label, label.x, label.y, active ? accent : dim)
+    text(label.label.length > 25 ? label.label.slice(0, 24) + '…' : label.label, label.x, label.y, active ? accent : dim, label.fontSize)
+  }
+
+  if (visible[1] && !miniature) {
+    let order = 0
+    for (const pair of groupStreets(items).values()) {
+      order++
+      const row = pair.find(item => item.street?.side === 'left')
+      if (!row?.street) continue
+      const streetNumber = row.street.name.match(/\d+/)?.[0] ?? String(order)
+      let along = 0
+      row.sections.forEach((section, index) => {
+        if (index % 3 === 1 && row.street!.gapM * view.ppm > 20) {
+          const pixel = p(rowPoint(row, along + section.lengthM / 2, -row.street!.gapM / 2))
+          text(streetNumber, pixel.x, pixel.y, dim, 11, true)
+        }
+        along += section.lengthM
+      })
+    }
   }
 
   const guideRow = preview ?? draft?.[0]

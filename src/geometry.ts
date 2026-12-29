@@ -2,7 +2,7 @@ export type PointM = { x: number; y: number }
 export type Bounds = { minX: number; minY: number; maxX: number; maxY: number }
 export type Section = { id: string; lengthM: number; removed?: true }
 export type StreetSide = { id: string; name: string; side: 'left' | 'right'; odd: boolean; gapM: number; betweenM: number }
-export type RackRow = { id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide }
+export type RackRow = { id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide; parity?: 'odd' | 'even'; reverse?: true }
 
 export const maxSectionsPerRow = 5000
 export const roundM = (value: number) => Math.round(value * 1000) / 1000
@@ -165,21 +165,9 @@ export function rectangleFromCorners(start: PointM, end: PointM): RowRectangle |
   return { xM: roundM(Math.min(start.x, end.x)), yM: bottom, lengthM: width, depthM: height, angle: 0 }
 }
 
-export function rectangleFromEdge(start: PointM, end: PointM, depth: number | PointM): RowRectangle | undefined {
-  const dx = end.x - start.x, dy = end.y - start.y
-  const edgeLength = Math.hypot(dx, dy)
-  const lengthM = roundM(edgeLength)
-  if (!lengthM) return undefined
-  const signedDepth = typeof depth === 'number' ? depth : (dx * (depth.y - start.y) - dy * (depth.x - start.x)) / edgeLength
-  const depthM = roundM(Math.abs(signedDepth))
-  if (!depthM) return undefined
-  const origin = signedDepth < 0 ? end : start
-  const angle = roundM(Math.atan2(dy, dx) * 180 / Math.PI + (signedDepth < 0 ? 180 : 0))
-  return { xM: roundM(origin.x), yM: roundM(origin.y), lengthM, depthM, angle: roundM((angle + 360) % 360) }
-}
-
 export function sectionNumber(row: RackRow, index: number) {
-  return row.street ? index * 2 + (row.street.odd ? 1 : 2) : index + 1
+  const ordered = row.reverse ? row.sections.length - 1 - index : index
+  return row.street || row.parity ? ordered * 2 + ((row.street ? row.street.odd : row.parity === 'odd') ? 1 : 2) : ordered + 1
 }
 
 export function groupStreets(rows: RackRow[]) {
@@ -207,7 +195,7 @@ export function streetAxis(rows: RackRow[]) {
 
 export function createStreet(input: {
   id: string; name: string; xM: number; yM: number; angle: number
-  count: number; unitM: number; depthM: number; gapM: number; betweenM: number; oddOnLeft: boolean
+  count: number; unitM: number; depthM: number; gapM: number; betweenM: number; oddOnLeft: boolean; reverse?: boolean
 }, newId: () => string): RackRow[] {
   return (['left', 'right'] as const).map(side => {
     const odd = (side === 'left') === input.oddOnLeft
@@ -216,7 +204,7 @@ export function createStreet(input: {
     const { x, y } = rowPoint(input, 0, offset)
     const name = input.name
     return {
-      id: newId(), name: name.slice(0, 94) + (odd ? ' · Н' : ' · Ч'),
+      id: newId(), ...(input.reverse ? { reverse: true as const } : {}), name: name.slice(0, 94) + (odd ? ' · Н' : ' · Ч'),
       xM: roundM(x), yM: roundM(y), angle: input.angle, depthM: input.depthM,
       sections: Array.from({ length: count }, () => ({ id: newId(), lengthM: input.unitM })),
       street: { id: input.id, name, side, odd, gapM: input.gapM, betweenM: input.betweenM },

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Pencil, Plus, Ruler, Settings2, Sun, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Pencil, Plus, Ruler, Settings2, Sun, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import '@fontsource-variable/inter'
 import { accentInk, drawPlan, drawRack, layers, rackDimensions, rackLevelAt, rackLevels, rows } from './drawing'
@@ -89,7 +89,7 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
         const metresX = defaultDimensions.lengthM / 725
         const metresY = defaultDimensions.widthM / 390
         const distance = Math.hypot((to.x - from.x) * metresX, (to.y - from.y) * metresY)
-        c.font = '12px monospace'; c.fillText(formatMetres(distance) + ' м', (from.x + to.x) / 2 + 5, (from.y + to.y) / 2 - 9)
+        c.font = '12px "Proxima Nova", "Inter Variable", sans-serif'; c.fillText(formatMetres(distance) + ' м', (from.x + to.x) / 2 + 5, (from.y + to.y) / 2 - 9)
       }
     }
   }, [size, scale, origin.x, origin.y, rack, projection, light, selected, visible, zoom, measure, tool, floor])
@@ -121,6 +121,10 @@ function App({ initial }: { initial: Workspace }) {
   const [rename, setRename] = useState<{ floorId: string; name: string }>()
   const [renaming, setRenaming] = useState(false)
   const [viewingGeometry, setViewingGeometry] = useState(false)
+  const [draftFloor, setDraftFloor] = useState<{ id: string; name: string }>()
+  const geometryDirty = useRef(false)
+  const reportDirty = useCallback((dirty: boolean) => { geometryDirty.current = dirty }, [])
+  const clearDraftName = useCallback(() => setDraftFloor(undefined), [])
   const [storageError, setStorageError] = useState('')
   const [selected, setSelected] = useState('R-04')
   const [shelf, setShelf] = useState('Каркас')
@@ -128,8 +132,7 @@ function App({ initial }: { initial: Workspace }) {
   const [visible, setVisible] = useState(layers.map(() => true))
   const [left, setLeft] = useState(true)
   const [right, setRight] = useState(true)
-  const [tree, setTree] = useState(true)
-  const [collapsedBlocks, setCollapsedBlocks] = useState<string[]>([])
+  const [openedBlock, setOpenedBlock] = useState<string>()
   const [tab, setTab] = useState<'objects' | 'library'>('objects')
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
@@ -159,6 +162,11 @@ function App({ initial }: { initial: Workspace }) {
     if (!rename || renaming) return
     const name = rename.name.trim()
     if (!name) { setStorageError('Введите имя этажа.'); return }
+    if (editingGeometry) {
+      setDraftFloor({ id: rename.floorId, name })
+      setRename(undefined)
+      return
+    }
     setRenaming(true)
     try {
       await change(data => {
@@ -178,17 +186,24 @@ function App({ initial }: { initial: Workspace }) {
   }), [])
   function fit() { setZoom(1); setPan({ x: 0, y: 0 }) }
   function navigate(next: Screen, id?: string) {
+    const current = routeFromHash()
+    if (current.screen === next && current.id === id) return true
+    if (geometryDirty.current && !window.confirm('Выйти с этажа и сбросить несохранённые изменения?')) return false
+    geometryDirty.current = false
+    setDraftFloor(undefined)
     setRename(undefined)
     setViewingGeometry(false)
     location.hash = next + (id ? '/' + id : '')
     setRoute(routeFromHash())
     fit()
     setTool('select')
+    return true
   }
   function openFloor(id: string) {
+    if (!navigate('plan', id)) return
     setSelected('R-04')
     setVisible(allLayers)
-    navigate('plan', id)
+    setOpenedBlock(undefined)
     void change(data => {
       const match = findFloor(data.warehouses, id)
       if (!match) throw new Error('Этот этаж был удалён.')
@@ -198,7 +213,17 @@ function App({ initial }: { initial: Workspace }) {
     }).catch((failure: unknown) => setStorageError(failure instanceof Error ? failure.message : 'Не удалось сохранить последний открытый этаж.'))
   }
   useEffect(() => {
-    const sync = () => { setViewingGeometry(false); setRoute(routeFromHash()); fit(); setTool('select') }
+    const sync = (event: HashChangeEvent) => {
+      if (geometryDirty.current) {
+        if (!window.confirm('Выйти с этажа и сбросить несохранённые изменения?')) {
+          history.replaceState(null, '', event.oldURL)
+          return
+        }
+        geometryDirty.current = false
+        setDraftFloor(undefined)
+      }
+      setViewingGeometry(false); setRoute(routeFromHash()); fit(); setTool('select')
+    }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [])
@@ -213,6 +238,13 @@ function App({ initial }: { initial: Workspace }) {
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
   }, [screen, rack, editingGeometry])
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => { if (geometryDirty.current) event.preventDefault() }
+    window.addEventListener('beforeunload', guard)
+    return () => window.removeEventListener('beforeunload', guard)
+  }, [])
+  const floorTitle = draftFloor?.id === floor?.id ? draftFloor?.name : floor?.name
+
   function exportDrawing() {
     const canvas = document.querySelector<HTMLCanvasElement>('.workspace canvas')
     if (!canvas) return
@@ -250,31 +282,40 @@ function App({ initial }: { initial: Workspace }) {
             <input autoFocus aria-label="Имя этажа" value={rename.name} maxLength={100} required onChange={event => setRename({ floorId: floor.id, name: event.currentTarget.value })}/>
             <button type="submit" className="icon-button" disabled={renaming} aria-label="Сохранить имя этажа"><Check size={15}/></button>
             <button type="button" className="icon-button" disabled={renaming} aria-label="Отменить переименование этажа" onClick={() => setRename(undefined)}><X size={15}/></button>
-          </form> : <><strong>{rack ? 'МЗ-2700' : floor?.name}</strong>{!rack && floor && !viewingGeometry && <IconButton icon={Pencil} label="Переименовать этаж" action={() => { setStorageError(''); setRename({ floorId: floor.id, name: floor.name }) }}/>}</>}</div>
+          </form> : <><strong>{rack ? 'МЗ-2700' : floorTitle}</strong>{!rack && floor && !viewingGeometry && <IconButton icon={Pencil} label="Переименовать этаж" action={() => { setStorageError(''); setRename({ floorId: floor.id, name: floorTitle ?? floor.name }) }}/>}</>}</div>
         <div className="context-spacer"/>
+        {!rack && <details className="drawing-layers">
+          <summary><Layers3 size={14}/> Слои чертежа</summary>
+          <div className="layer-checks">{(isDemo ? layers.map((name, index) => ({ index, name })) : geometryLayers).map(({ name, index }) =>
+            <label key={name}><input type="checkbox" checked={visible[index]} onChange={() => setVisible(current => current.map((value, i) => i === index ? !value : value))}/>{name}</label>)}</div>
+        </details>}
         {!rack && active && <IconButton icon={Settings2} label="Управление складом" action={() => navigate('projects', active.warehouse.id)}/>}
         <IconButton icon={right ? PanelRightClose : ChevronLeft} label={right ? 'Свернуть свойства' : 'Открыть свойства'} action={() => setRight(!right)}/>
       </div>
       <div className="editor">
         {left && <aside className="sidebar" style={{width: panelWidth}}>
-          <div className="panel-title">Навигатор</div>
-          <div className="side-tabs"><button className={tab === 'objects' ? 'picked' : ''} onClick={() => setTab('objects')}>Объекты</button><button className={tab === 'library' ? 'picked' : ''} onClick={() => setTab('library')}>Библиотека</button></div>
+          <div className="panel-title warehouse-title"><IconButton icon={ArrowLeft} label="Назад к проектам" action={() => navigate('projects')}/><span>{active?.warehouse.name ?? 'Проекты'}</span></div>
+          <div className="side-tabs"><button className={tab === 'objects' ? 'picked' : ''} onClick={() => setTab('objects')}>Блоки</button><button className={tab === 'library' ? 'picked' : ''} onClick={() => setTab('library')}>Библиотека</button></div>
           {tab === 'objects' ? <>{active && <div className="tree hierarchy">
-            <button onClick={() => setTree(!tree)} aria-expanded={tree}>{tree ? <ChevronDown/> : <ChevronRight/>}<Building2/><span>{active.warehouse.name}</span></button>
-            {tree && active.warehouse.blocks.map(block => {
-              const collapsed = collapsedBlocks.includes(block.id)
+            {active.warehouse.blocks.map(block => {
+              const collapsed = block.id !== (openedBlock ?? active.block.id)
               return <div key={block.id}>
-                <button className="branch" aria-expanded={!collapsed} onClick={() => setCollapsedBlocks(current => collapsed ? current.filter(id => id !== block.id) : [...current, block.id])}>
+                <button className="branch" aria-expanded={!collapsed} onClick={() => {
+                  if (!collapsed) setOpenedBlock('')
+                  else if (block.floors.length && block.id !== active.block.id) openFloor(block.floors[0].id)
+                  else setOpenedBlock(block.id)
+                }}>
                   {collapsed ? <ChevronRight/> : <ChevronDown/>}<Layers3/><span>{block.name}</span>
                 </button>
                 {!collapsed && block.floors.map(item => <button key={item.id} className={'leaf ' + (!rack && floor?.id === item.id ? 'picked' : '')} onClick={() => openFloor(item.id)}>
-                  <Grid2X2/><span>{item.name}</span>{item.layout.kind === 'demo' && <small>+3,6 м</small>}
+                  <Grid2X2/><span>{item.id === floor?.id ? floorTitle : item.name}</span>{item.layout.kind === 'demo' && <small>+3,6 м</small>}
                 </button>)}
               </div>
             })}
-          </div>}{!rack && (isDemo || editingGeometry) && <div className="side-section"><div className="section-title"><Layers3 size={14}/> Слои чертежа</div>
-            {(isDemo ? layers.map((name, index) => ({ index, name })) : geometryLayers).map(({ name: layer, index }) => <button className="layer" key={layer} aria-pressed={visible[index]} onClick={() => setVisible(visible.map((value, i) => i === index ? !value : value))}><i className={'layer-mark swatch-' + index}/>{layer}{visible[index] ? <Eye size={14}/> : <EyeOff size={14}/>}</button>)}
           </div>}</> : <div className="side-section"><div className="section-title">Стеллажи</div><button className="layer" onClick={() => navigate('rack', floor?.id)}><Box size={15}/> МЗ-2700 <ArrowRight size={14}/></button></div>}
+          {!rack && <div className="side-section calculation-panel"><div className="section-title">Расчёт</div>
+            <dl><div><dt>Площадь</dt><dd>—</dd></div><div><dt>Объём</dt><dd>—</dd></div><div><dt>Вместимость</dt><dd>—</dd></div></dl>
+          </div>}
           <div className="sidebar-footer"><Grid2X2 size={14}/> {rack ? '1 тип оборудования' : isDemo ? '1 этаж · 10 рядов' : 'Планировка этажа'}</div>
           <div className="resize" title="Ширина навигатора" onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)} onPointerMove={event => {
             if (event.currentTarget.hasPointerCapture(event.pointerId)) setPanelWidth(Math.min(330, Math.max(190, event.clientX)))
@@ -282,7 +323,8 @@ function App({ initial }: { initial: Workspace }) {
         </aside>}
         {editingGeometry && floor && active ? <GeometryEditor key={floor.id} floor={floor} blockName={active.block.name}
           showInspector={right} light={light} grid={grid} visible={visible} change={change}
-          viewing={viewingGeometry} setViewing={setViewingGeometry}
+          viewing={viewingGeometry} setViewing={setViewingGeometry} draftName={draftFloor?.id === floor.id ? draftFloor.name : undefined}
+          clearDraftName={clearDraftName} onDirtyChange={reportDirty}
           toggleLight={() => setLight(!light)} toggleGrid={() => setGrid(!grid)}
           showRows={() => setVisible(current => current.map((item, index) => index === 1 || item))}
           showInspectorPanel={() => setRight(true)} exported={notice}/> : <>

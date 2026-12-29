@@ -129,6 +129,10 @@ function parseWarehouse(value: unknown, version: 1 | 2 | 3 | 4): Warehouse {
           return { id: id(section.id), lengthM: section.lengthM, ...(section.removed === true ? { removed: true as const } : {}) }
         })
         const result: RackRow = { id: rowId, name: asText(row.name, 100), xM, yM, depthM, angle, sections }
+        if (row.reverse === true) result.reverse = true
+        else if (row.reverse !== undefined) throw new Error('Неизвестный порядок нумерации.')
+        if (row.parity === 'odd' || row.parity === 'even') result.parity = row.parity
+        else if (row.parity !== undefined) throw new Error('Неизвестный тип нумерации.')
         if (row.street !== undefined) {
           const street = asRecord(row.street)
           const { side, odd, gapM, betweenM } = street

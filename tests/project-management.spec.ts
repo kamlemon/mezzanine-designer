@@ -26,7 +26,7 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.getByLabel('Длина, м').fill('30')
   await page.getByLabel('Ширина, м').fill('14')
   await page.getByRole('button', { name: 'Создать', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 01' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 1' })).toBeVisible()
   await page.getByRole('button', { name: 'Редактировать блок Блок Б' }).click()
   await page.getByLabel('Название блока').fill('Блок отгрузки')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
@@ -37,7 +37,7 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.getByLabel('Ширина, м').fill('8')
   await page.getByRole('button', { name: 'Создать', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Открыть этаж Антресоль' })).toBeVisible()
-  await page.getByRole('button', { name: 'Редактировать этаж Этаж 02' }).click()
+  await page.getByRole('button', { name: 'Редактировать этаж Этаж 2' }).click()
   await page.getByLabel('Название этажа').fill('Хранение')
   await page.getByLabel('Длина, м').fill('20,125')
   await page.getByLabel('Ширина, м').fill('10')
@@ -55,7 +55,7 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.reload()
   await expect(page.locator('.drawing-heading')).toContainText('20,125 × 10 м · 201,25 м²')
   await page.screenshot({ path: testInfo.outputPath('custom-floor.png') })
-  await page.getByRole('button', { name: 'Этаж 01', exact: true }).click()
+  await page.getByRole('button', { name: 'Этаж 1', exact: true }).click()
   await expect(page.locator('.drawing-heading')).toContainText('420 м²')
   await expect(page).not.toHaveURL(floorUrl)
 
@@ -112,7 +112,7 @@ test('project JSON restores data and rejects duplicate or malformed imports', as
   await expect(page.getByRole('heading', { name: 'Зона экспорта' })).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Проект импортирован')
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 01' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 1' })).toBeVisible()
 })
 
 test('independent tabs preserve both concurrent writes', async ({ context, page }) => {

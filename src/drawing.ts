@@ -37,7 +37,7 @@ export function drawPlan(c: CanvasRenderingContext2D, light: boolean, selected: 
     c.strokeStyle = stroke; c.lineWidth = 1; c.strokeRect(x, y, w, h)
   }
   function label(value: string, x: number, y: number, color = dim, size = 10) {
-    c.font = size + 'px "IBM Plex Mono", "Courier New", monospace'
+    c.font = size + 'px "Proxima Nova", "Inter Variable", sans-serif'
     c.fillStyle = color; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(value, x, y)
   }
   function hatch(x: number, y: number, w: number, h: number, color: string, step: number) {
@@ -209,7 +209,7 @@ export function drawRack(c: CanvasRenderingContext2D, projection: Projection, li
     points.slice(1).forEach(([x, y]) => c.lineTo(x, y))
     c.strokeStyle = color; c.lineWidth = 1; c.stroke()
   }
-  function label(value: string, x: number, y: number, color = foreground, font = '12px monospace') {
+  function label(value: string, x: number, y: number, color = foreground, font = '12px "Proxima Nova", "Inter Variable", sans-serif') {
     c.fillStyle = color; c.font = font; c.textAlign = 'center'; c.textBaseline = 'middle'
     c.fillText(value, x, y)
   }
@@ -240,7 +240,7 @@ export function drawRack(c: CanvasRenderingContext2D, projection: Projection, li
       c.fillStyle = active ? accent : light ? '#e6e1ec' : '#24222a'
       c.strokeStyle = active ? accent : light ? '#a89cb4' : '#514a5a'
       c.fill(); c.stroke()
-      label(String(level.number), badgeX + 11.5, badgeY, active ? (light ? '#fff' : '#211226') : foreground, '600 12px "Inter Variable", sans-serif')
+      label(String(level.number), badgeX + 11.5, badgeY, active ? (light ? '#fff' : '#211226') : foreground, '600 12px "Proxima Nova", "Inter Variable", sans-serif')
     }
   } else {
     for (let cell = 1; cell < rackLevels[0].cells; cell++) {

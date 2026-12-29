@@ -106,7 +106,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
         }
         const warehouse = inside(data, edit.warehouseId)
         if (kind === 'block' && !edit.blockId) {
-          const floors = Array.from({ length: count }, (_, index) => createFloor('Этаж ' + String(index + 1).padStart(2, '0'), dimensions))
+          const floors = Array.from({ length: count }, (_, index) => createFloor('Этаж ' + (index + 1), dimensions))
           warehouse.blocks.push({ id: newId(), name, floors })
         } else {
           const block = requireBlock(warehouse, edit.blockId)
