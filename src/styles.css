@@ -352,3 +352,6 @@ select option { background:#22222b; color:#f7efff; }
   .zone-icons { max-height:122px; }
   .library .street-card { gap:7px; }
 }
+
+.street-depth-toggle { display:flex; align-items:center; gap:7px; color:#ded6ef; font-size:12px; cursor:pointer; }
+.street-depth-toggle input { width:15px; height:15px; flex:none; margin:0; padding:0; accent-color:#a44cda; cursor:pointer; }

@@ -70,7 +70,9 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
   function setError(message: string) {
     if (!message) return
     const invalid = rows.find(row => !rowWithin(row, floor.lengthM, floor.widthM))
-    const field = /стеллажей/.test(message) ? 'Всего стеллажей' : /номер/i.test(message) ? 'Номер улицы' : /отступ/.test(message) ? 'Отступ, м'
+    const field = /глубину нечётных/.test(message) ? 'Глубина нечётных стеллажей, м'
+      : /глубину чётных/.test(message) ? 'Глубина чётных стеллажей, м'
+      : /стеллажей/.test(message) ? 'Всего стеллажей' : /номер/i.test(message) ? 'Номер улицы' : /отступ/.test(message) ? 'Отступ, м'
       : /глубин/.test(message) ? 'Глубина секции, м' : /проход/.test(message) ? 'Проход внутри улицы, м'
       : /координату X/.test(message) ? 'Координата X, м' : /координату Y/.test(message) ? 'Координата Y, м'
       : /Предыдущ|предыдущ/.test(message) ? 'Начало секции, м' : 'Длина секции, м'

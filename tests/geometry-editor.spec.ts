@@ -587,3 +587,69 @@ test('dense street numbers occupy one line with distinct click targets', async (
     expect(label.fontSize * .68 * label.label.length).toBeLessThanOrEqual(label.width*.87)
   }
 })
+
+test('keeps asymmetric depths tied to parity and aligns adjacent backs', () => {
+  let index = 0
+  const nextId = () => String(++index)
+  for (const angle of ['90', '0']) {
+    const draft = { id: 'a', number: '0', x: '10', y: '10', angle, count: '7',
+      width: '1', depth: '0,801', evenDepth: '1,205', gap: '3,001', parity: 'right', neighbour: '', direction: 'right', reverse: true } as const
+    const rows = streetRows(draft, [], nextId)
+    expect(rows.map(r => r.depthM)).toEqual([1.205, .801])
+    const across = (r: RackRow) => angle === '90' ? -r.xM : r.yM
+    expect(across(rows[0]) - across(rows[1]) - rows[1].depthM).toBeCloseTo(3.001, 6)
+    expect(streetRows(streetDraftFromRows(rows, rows, false)!, rows, nextId)).toEqual(rows)
+    const copy = streetDraftFromRows(rows, rows, true)!
+    for (const direction of ['left', 'right'] as const) {
+      const other = streetRows({ ...copy, neighbour: 'a', direction, parity: 'left' }, rows, nextId)
+      expect(other.map(r => r.depthM)).toEqual([.801, 1.205])
+      const [left, right] = direction === 'left' ? [other, rows] : [rows, other]
+      expect(across(left[1])).toBeCloseTo(across(right[0]) + right[0].depthM, 6)
+      expect(rowConflicts([...rows, ...other]).size).toBe(0)
+    }
+    expect(() => streetRows({ ...draft, evenDepth: '0' }, [], nextId)).toThrow('глубину чётных')
+    expect(() => streetRows({ ...draft, depth: '1.0001' }, [], nextId)).toThrow('глубину нечётных')
+  }
+})
+
+test('edits separate rack depths and restores them from IndexedDB and JSON v4', async ({ page }, testInfo) => {
+  await openUserFloor(page)
+  await page.getByRole('button', { name: 'Улица', exact: true }).click()
+  const toggle = page.getByLabel('Разные глубины стеллажей')
+  const odd = page.getByLabel('Глубина нечётных стеллажей, м')
+  const even = page.getByLabel('Глубина чётных стеллажей, м')
+  for (const mode of ['even', 'odd', 'continuous']) {
+    await page.getByLabel('Тип улицы').selectOption(mode)
+    await expect(toggle).toHaveCount(0)
+  }
+  await page.getByLabel('Тип улицы').selectOption('both')
+  await page.getByLabel('Глубина секции, м').fill('0,805')
+  await toggle.check()
+  await expect(even).toHaveValue('0,805')
+  await even.fill('1,403')
+  await page.getByLabel('Проход внутри улицы, м').fill('3,001')
+  for (const [width, height] of [[1440,900], [1920,1080], [2560,1440]]) {
+    await page.setViewportSize({ width, height })
+    await page.screenshot({ path: testInfo.outputPath('depth-' + width + '.png') })
+  }
+  await page.getByRole('button', { name: 'Добавить улицу' }).click()
+  await savePlan(page)
+  await page.reload()
+  await page.getByRole('button', { name: 'К редактированию' }).click()
+  await page.getByRole('button', { name: 'Улица 1 · нижняя подпись' }).click()
+  await page.getByRole('button', { name: 'Изменить улицу' }).click()
+  await expect(toggle).toBeChecked()
+  await expect(odd).toHaveValue('0,805')
+  await expect(even).toHaveValue('1,403')
+  await toggle.uncheck()
+  await expect(page.getByLabel('Глубина секции, м')).toHaveValue('0,805')
+  await toggle.check()
+  await even.fill('1,307')
+  await page.getByLabel('Нечётные номера').selectOption('right')
+  await page.getByRole('button', { name: 'Применить изменения улицы' }).click()
+  await savePlan(page)
+  const exported = await projectFileFromUI(page)
+  const { parseProjectFile } = await import('../src/projects')
+  const rows = parseProjectFile(JSON.stringify(exported)).blocks[0].floors[0].layout.rows
+  expect(rows.map(row => [row.street?.odd, row.depthM])).toEqual([[false, 1.307], [true, .805]])
+})
