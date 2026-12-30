@@ -200,7 +200,7 @@ export function sectionNumber(row: RackRow, index: number) {
 export function streetNumber(name: string) {
   const match = name.match(/\d+/)
   const value = Number(match?.[0])
-  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
 export function groupStreets(rows: RackRow[]) {
@@ -261,7 +261,7 @@ export function asStreets(rows: RackRow[]) {
   return rows.map((row): RackRow => {
     if (row.street || row.zoneIcon) return row
     let number = streetNumber(row.name)
-    if (!number || used.has(number)) {
+    if (number === undefined || used.has(number)) {
       while (used.has(next)) next++
       number = next++
     }

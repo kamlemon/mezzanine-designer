@@ -1,9 +1,11 @@
 import {
   Warehouse, Factory, Store, Container, Truck, TruckElectric, Forklift, Car, Bus, TrainFront, Ship, Plane, Bike, Fuel, BatteryCharging, ParkingMeter, CircleParking, Route, MapPin, Signpost, Milestone, Navigation, ArrowDownToLine, ArrowUpFromLine, ArrowLeftRight, ArrowDownUp, Move, Split, Merge, Repeat, Undo2, Package, PackageOpen, PackageCheck, PackageSearch, PackagePlus, PackageMinus, PackageX, Boxes, Box, Layers3, Archive, ArchiveRestore, ShoppingCart, ShoppingBasket, ShoppingBag, Gift, WrapText, Scissors, Ruler, Weight, Scale, Barcode, ScanBarcode, QrCode, ScanQrCode, Tag, Tags, Printer, Receipt, FileCheck, ClipboardList, ClipboardCheck, ListChecks, Contact, Monitor, Laptop, Tablet, Server, Wifi, Router, Radio, Headset, Cctv, Lock, Key, ShieldCheck, DoorOpen, LogOut, Fence, Construction, TrafficCone, OctagonAlert, TriangleAlert, Siren, FireExtinguisher, Flame, Droplets, ShowerHead, Cross, HeartPulse, HardHat, Glasses, EarOff, Zap, Plug, Lightbulb, Fan, Snowflake, Thermometer, Sun, Umbrella, Wine, Radiation, Biohazard, FlaskConical, Beaker, Recycle, Trash2, Brush, Wrench, Hammer, Cog, Bot, Cable, Users, Coffee, Utensils, Shirt, Armchair, BookOpen, Info
 } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import type { ComponentType, SVGProps } from 'react'
+import { warehouseSymbols } from './warehouse-symbols'
 
-export const zoneIcons: Record<string, { Icon: LucideIcon; label: string }> = {
+export const zoneIcons: Record<string, { Icon: ComponentType<SVGProps<SVGSVGElement> & { size?: number | string }>;  label: string }> = {
+  ...warehouseSymbols,
   Warehouse: { Icon: Warehouse, label: 'Склад' },
   Factory: { Icon: Factory, label: 'Производство' },
   Store: { Icon: Store, label: 'Выдача' },
@@ -127,3 +129,7 @@ export const zoneIcons: Record<string, { Icon: LucideIcon; label: string }> = {
   BookOpen: { Icon: BookOpen, label: 'Обучение' },
   Info: { Icon: Info, label: 'Информация' },
 }
+
+// Older project files and saved templates can still reference retired symbols.
+const retired = new Set('Store Car Bus TrainFront Ship Plane Bike ParkingMeter Milestone ShoppingBasket ShoppingBag Gift WrapText Contact Laptop Wifi Radio Headset Sun Umbrella Wine Coffee Utensils Shirt Armchair BookOpen Info'.split(' '))
+export const librarySymbols = Object.entries(zoneIcons).filter(([key]) => !retired.has(key))

@@ -489,7 +489,7 @@ test('filters numeric input, focuses invalid fields and stacks up to three error
   const number = page.getByLabel('Номер улицы')
   await number.fill('1я.-2')
   await expect(number).toHaveValue('12')
-  await number.fill('0')
+  await number.fill('')
   for(let i=0;i<4;i++) await page.getByText('Добавить улицу').click()
   await expect(page.locator('.error-card')).toHaveCount(3)
   await page.getByRole('button',{name:'Закрыть сообщение'}).click()
@@ -553,4 +553,37 @@ test('creates a shared folder and SVG zone template, places it, persists and exp
   const exported = await projectFileFromUI(page)
   const { parseProjectFile } = await import('../src/projects')
   expect(parseProjectFile(JSON.stringify(exported)).blocks[0].floors[0].layout).toMatchObject({rows:[{zoneIcon:'Forklift',depthM:2}]})
+})
+
+test('street zero survives reload and copy and rejects a second zero', async ({page}) => {
+  await openUserFloor(page)
+  await page.getByText('Новая улица',{exact:true}).click()
+  const number = page.getByLabel('Номер улицы')
+  await number.fill('0')
+  await page.getByText('Добавить улицу').click()
+  await savePlan(page)
+  await page.reload()
+  await page.getByText('К редактированию').click()
+  await page.getByRole('button',{name:'Улица 0 · нижняя подпись'}).click()
+  await page.getByText('Копировать улицу').click()
+  await expect(number).toHaveValue('1')
+  await number.fill('0')
+  await page.getByText('Добавить улицу').click()
+  await expect(page.getByRole('alert')).toContainText('уже существует')
+})
+
+test('dense street numbers occupy one line with distinct click targets', async () => {
+  const { streetLabels } = await import('../src/geometry-drawing')
+  const rows = Array.from({length:72}, (_,index) => streetRows({
+    id: 's'+index, mode:'both', number:String(index), count:'100', width:'1', depth:'0,5', gap:'0,98',
+    angle:'90', x:String(1+index*2), y:'1', parity:'left', neighbour:'', direction:'right', reverse:false,
+  }, [], ()=>'side'+index)).flat()
+  const labels = streetLabels(rows,{x:10,y:720,ppm:5},{lengthM:144,widthM:120},{width:800,height:800})
+  expect(labels).toHaveLength(72)
+  expect(new Set(labels.map(item=>item.y)).size).toBe(1)
+  for(const [index,label] of labels.entries()) {
+    expect(label.label).toBe(String(index))
+    expect(label.width).toBeLessThan(10)
+    expect(label.fontSize * .68 * label.label.length).toBeLessThanOrEqual(label.width*.87)
+  }
 })

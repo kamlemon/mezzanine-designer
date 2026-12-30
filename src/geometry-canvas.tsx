@@ -44,6 +44,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   const keys = [...new Set(rows.flatMap(row => row.zoneIcon ? [row.zoneIcon] : []))]
   useEffect(() => {
     const cache = icons.current
+    cache.clear()
     symbols.current?.querySelectorAll('svg').forEach(svg => {
       const key = svg.dataset.icon!
       if (cache.has(key)) return
@@ -52,7 +53,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       image.onload = () => redraw(value => value + 1)
       image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
     })
-  }, [keys.join(',')])
+  }, [keys.join(","), light])
   const ppm = Math.min(Math.max(1, size.width - (miniature ? 30 : 190)) / floor.lengthM, Math.max(1, size.height - (miniature ? 34 : 234)) / floor.widthM) * camera.zoom
   const view = {
     x: size.width / 2 - floor.lengthM * ppm / 2 + camera.pan.x,
@@ -241,7 +242,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
 
   return <><div hidden ref={symbols}>{keys.map(key => {
     const { Icon } = zoneIcons[key]
-    return <Icon key={key} data-icon={key} color="#32b3a4" size={128}/>
+    return <Icon key={key} data-icon={key} color={light ? "#07575d" : "#7ce6df"} size={256}/>
   })}</div><canvas ref={ref} aria-label="Технический план мезонина"
     className={'drawing ' + (grid ? 'grid ' : '') + (light ? 'light ' : '') + (miniature ? 'miniature' : tool)}
     onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={clearGesture} onLostPointerCapture={clearGesture}

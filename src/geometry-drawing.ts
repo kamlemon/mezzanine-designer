@@ -12,7 +12,7 @@ type PlanLabel = { id: string; side: 'bottom' | 'right'; label: string; width: n
 
 export function streetLabels(rows: RackRow[], view: View, bounds: { lengthM: number; widthM: number }, viewport: { width: number; height: number }) {
   const result: PlanLabel[] = []
-  const thickness = 30
+  const thickness = 18
   for (const [id, group] of groupStreets(rows)) {
     const row = group[0]
     const vertical = Math.abs(Math.sin(row.angle * Math.PI / 180)) > .7
@@ -21,14 +21,16 @@ export function streetLabels(rows: RackRow[], view: View, bounds: { lengthM: num
     const span = vertical ? box.maxX - box.minX : box.maxY - box.minY
     const side = vertical ? 'bottom' : 'right'
     const frame = vertical ? view.y : view.x + bounds.lengthM * view.ppm
-    const length = Math.max(19, span - 2)
+    const length = span
     const width = vertical ? length : thickness
     const height = vertical ? thickness : length
     const label = String(streetNumber(row.street!.name) ?? result.length + 1)
-    const fill = Math.min(.8, .5 + view.ppm / 100)
-    const fontSize = Math.min(height / .78, width / (.68 * label.length)) * fill
-    const stack = result.filter(other => other.side === side && Math.abs(other.at - at) < (length + (vertical ? other.width : other.height)) / 2)
-    const radial = frame + 8 + thickness / 2 + Math.min(stack.length, 3) * 5
+    const fontSize = Math.min(13, height * .77, width * .84 / (.66 * Math.max(2, label.length)))
+    // Only streets sharing the same projection need another line of numbers.
+    let radial = frame + thickness / 2 + 2
+    const overlaps = result.filter(other => other.side === side &&
+      Math.abs(other.at - at) + .01 < (length + (vertical ? other.width : other.height)) / 2)
+    while (overlaps.some(other => Math.abs((vertical ? other.y : other.x) - radial) < thickness - .01)) radial += thickness
     const x = vertical ? at : radial, y = vertical ? radial : at
     if (x + width / 2 < 0 || y + height / 2 < 0 || x - width / 2 > viewport.width || y - height / 2 > viewport.height) continue
     result.push({ id, side, label, width, height, rowIds: group.map(item => item.id), x, y, at, fontSize })
@@ -91,14 +93,14 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
   }
 
   c.lineWidth = 1
-  c.fillStyle = light ? '#dee5eb' : '#1c252d'
+  c.fillStyle = light ? '#fffefa' : '#1c252d'
   c.fillRect(view.x, top, width, height)
   if (visible[4] && !miniature && view.ppm >= 8) {
     c.save()
     c.beginPath(); c.rect(view.x, top, width, height); c.clip()
     const spacing = Math.max(5, Math.min(13, view.ppm / 5))
     const offset = (view.x + top) % spacing
-    const steel = light ? '#d0dbe4' : '#28343e'
+    const steel = light ? '#f4f3ef' : '#242f38'
     for (let x = offset - viewport.height; x < viewport.width + viewport.height; x += spacing) {
       line({ x, y: 0 }, { x: x + viewport.height, y: viewport.height }, steel)
       line({ x, y: viewport.height }, { x: x + viewport.height, y: 0 }, steel)
@@ -125,8 +127,8 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     for (const y of [top, bottom]) line({ x: dx - 3, y: y + 3 }, { x: dx + 3, y: y - 3 }, edge)
     line({ x: view.x, y: bottom }, { x: view.x + 23, y: bottom }, accent)
     line({ x: view.x, y: bottom }, { x: view.x, y: bottom - 23 }, accent)
-    text('0,0', view.x - 2, bottom + 12)
-    text('X', view.x + 28, bottom + 12)
+    text('0,0', view.x - 16, bottom + 12)
+    text('X', right + 12, dy)
     text('Y', view.x - 9, bottom - 23)
   }
 
@@ -161,16 +163,36 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     const active = isPreview || selected.has(row.id)
     const invalid = conflicts.has(row.id) || b.minX < view.x - .01 || b.maxX > view.x + width + .01 ||
       b.minY < top - .01 || b.maxY > view.y + .01
-    const color = invalid ? danger : active ? accent : edge
-    const fill = isPreview ? (light ? '#d9c4e7' : '#3a294c') : (light ? '#c1cbd8' : '#303b47')
+    const color = invalid ? danger : active ? accent : light ? '#ed854c' : '#e69c6c'
+    const fill = active ? (light ? '#efddfa' : '#3a294c') : (light ? '#ffebda' : '#513c32')
     if (row.zoneIcon) {
       const ink = invalid ? danger : active ? accent : light ? '#17675e' : '#74d5cf'
-      polygon(corners, ink, ink + '24')
+      polygon(corners, ink, light ? '#e5f7f5' : '#102d33')
       const icon = options.icons?.get(row.zoneIcon)
-      const size = Math.min(b.maxX - b.minX, b.maxY - b.minY) * .68
-      if (icon?.naturalWidth) c.drawImage(icon, (b.minX + b.maxX - size) / 2, (b.minY + b.maxY - size) / 2, size, size)
+      if (icon?.naturalWidth) {
+        const w = b.maxX - b.minX, h = b.maxY - b.minY
+        const short = Math.min(w, h), long = Math.max(w, h)
+        const lift = ['CartLift', 'CargoLift', 'PalletLift'].includes(row.zoneIcon)
+        const stair = row.zoneIcon.startsWith('Stair') && row.zoneIcon !== 'StairExit'
+        const count = lift ? Math.max(1, Math.min(128, Math.floor(long / Math.max(short, 10)))) : 1
+        const size = short * .9
+        c.save()
+        c.translate((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2)
+        if (stair) {
+          if (w > h) c.rotate(Math.PI / 2)
+          c.drawImage(icon, -size / 2, -long * .46, size, long * .92)
+        } else {
+          for (let i = 0; i < count; i++) {
+            const offset = ((i + .5) / count - .5) * long
+            c.drawImage(icon, (w > h ? offset : 0) - size / 2, (h >= w ? offset : 0) - size / 2, size, size)
+          }
+        }
+        c.restore()
+      }
       continue
     }
+    c.save()
+    c.lineWidth = active || invalid ? 1 : Math.min(1, Math.max(.45, row.depthM * view.ppm * .095))
     if (isPreview) c.setLineDash([6, 3])
     const hasGaps = row.sections.some(section => section.removed || section.depthM)
     if (!hasGaps) polygon(corners, color, fill)
@@ -186,39 +208,61 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
         if (hasGaps) polygon(rowCorners(row, start, end, depthM), color, fill)
         if (sectionIds?.has(section.id)) polygon(rowCorners(row, start, end, depthM), accent, light ? '#a863c44a' : '#be71de66')
         if (!hasGaps && index > 0) line(p(rowPoint(row, start, 0)), p(rowPoint(row, start, row.depthM)), color)
+        // Beam ends remain visible at overview scale without tiny illegible numbers.
+        const depthPx = depthM * view.ppm, lengthPx = section.lengthM * view.ppm
+        if (depthPx >= 3 && lengthPx >= 4) {
+          c.save()
+          const origin = p(rowPoint(row, start, base))
+          c.translate(origin.x, origin.y)
+          c.rotate(-row.angle * Math.PI / 180)
+          c.fillStyle = color
+          const post = Math.min(2.4, depthPx * .24, lengthPx * .16)
+          for (const x of [0, lengthPx - post]) {
+            c.fillRect(x, -depthPx, post, post)
+            c.fillRect(x, -post, post, post)
+          }
+          if (rackFont < 5) {
+            c.globalAlpha = .5
+            c.fillRect(lengthPx * .4, -depthPx * .62, lengthPx * .2, depthPx * .24)
+          }
+          c.restore()
+        }
         if (!miniature) {
           const center = p(rowPoint(row, (start + end) / 2, base + depthM / 2))
-          if (rackFont >= 2) text(String(sectionNumber(row, index)), center.x, center.y, active || invalid ? color : light ? '#263346' : '#cdd5e0', rackFont)
+          if (rackFont >= 5) text(String(sectionNumber(row, index)), center.x, center.y, active || invalid ? color : light ? '#8a431e' : '#ffe1c9', rackFont)
         }
         start = end
       })
     }
+    c.restore()
     if (active && !hasGaps) {
       c.fillStyle = color
       corners.map(p).forEach(handle => c.fillRect(handle.x - 2, handle.y - 2, 4, 4))
     }
   }
 
-  if (visible[1] && !miniature) for (const label of streetLabels(items, view, floor, viewport)) {
-    const active = label.rowIds.every(id => selected.has(id)) || label.rowIds.some(id => streetPreviewIds.has(id))
+  if (visible[1] && !miniature) {
+    const labels = streetLabels(items, view, floor, viewport)
     c.save()
-    c.beginPath()
-    c.roundRect(label.x - label.width / 2, label.y - label.height / 2, label.width, label.height, Math.min(6, label.height / 3))
-    const glass = c.createLinearGradient(0, label.y - label.height / 2, 0, label.y + label.height / 2)
-    glass.addColorStop(0, active ? '#914acf' : light ? '#ffffff' : '#393846')
-    glass.addColorStop(1, active ? '#682578' : light ? '#d9deef' : '#21212d')
-    c.fillStyle = glass
-    c.shadowColor = '#08061566'; c.shadowBlur = 5; c.shadowOffsetY = 2
-    c.fill()
-    c.shadowColor = 'transparent'
-    c.strokeStyle = active ? '#eda6ff' : light ? '#a4a9be' : '#68667f'
-    c.stroke()
-    c.clip()
-    c.font = '650 ' + label.fontSize + 'px "Proxima Nova", "Inter Variable", sans-serif'
-    c.textAlign = 'center'; c.textBaseline = 'alphabetic'
-    const metrics = c.measureText(label.label)
-    c.fillStyle = active ? '#fff' : light ? '#322541' : '#eceaf9'
-    c.fillText(label.label, label.x, label.y + (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2, label.width * .8)
+    const rail = light ? '#efeff2' : '#252c36'
+    c.fillStyle = rail
+    if (labels.some(label => label.side === 'bottom')) c.fillRect(view.x, view.y + 2, width, 18)
+    if (labels.some(label => label.side === 'right')) c.fillRect(view.x + width + 2, top, 18, height)
+    for (const label of labels) {
+      const active = label.rowIds.every(id => selected.has(id)) || label.rowIds.some(id => streetPreviewIds.has(id))
+      const x = label.x - label.width / 2, y = label.y - label.height / 2
+      c.fillStyle = active ? (light ? '#dfccf5' : '#543569') : rail
+      c.fillRect(x, y, label.width, label.height)
+      if (active) {
+        c.fillStyle = accent
+        if (label.side === 'bottom') c.fillRect(x, y, label.width, 1.5)
+        else c.fillRect(x, y, 1.5, label.height)
+      }
+      c.font = '600 ' + label.fontSize + 'px "Proxima Nova", "Inter Variable", sans-serif'
+      c.textAlign = 'center'; c.textBaseline = 'middle'
+      c.fillStyle = active ? (light ? '#55187e' : '#fff') : light ? '#4b5360' : '#ced7e1'
+      c.fillText(label.label, label.x, label.y, label.width * .84)
+    }
     c.restore()
   }
 

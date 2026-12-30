@@ -4,17 +4,17 @@ import type { WorkspaceChange } from './project-storage'
 import type { Workspace, ZoneTemplate } from './projects'
 import { formatMetres, newId } from './projects'
 import { parseMetres, validDimension } from './geometry'
-import { zoneIcons } from './zone-icons'
+import { librarySymbols, zoneIcons } from './zone-icons'
 
 export function Library({ library, change, place, report, disabled }: {
   library: Workspace['library']; change: (update: WorkspaceChange) => Promise<Workspace>
   place: (zone: ZoneTemplate) => void; report: (message: string, jump?: () => void) => void; disabled: boolean
 }) {
   const [form, setForm] = useState<'folder' | 'zone'>()
-  const [icon, setIcon] = useState('Package')
+  const [icon, setIcon] = useState('StairFlight')
   const [search, setSearch] = useState('')
   const [saving, setSaving] = useState(false)
-  const matches = Object.entries(zoneIcons).filter(([, item]) => item.label.toLowerCase().includes(search.trim().toLowerCase()))
+  const matches = librarySymbols.filter(([, item]) => item.label.toLowerCase().replaceAll('ё', 'е').includes(search.trim().toLowerCase().replaceAll('ё', 'е')))
   function editor(kind: typeof form) {
     const zone = kind === 'zone'
     return form === kind && <form className="library-form" noValidate onSubmit={async event => {
@@ -47,7 +47,7 @@ export function Library({ library, change, place, report, disabled }: {
           <label>Длина, м<input name="length" inputMode="decimal" defaultValue="3"/></label>
           <label>Ширина, м<input name="width" inputMode="decimal" defaultValue="2"/></label>
         </div>
-        <label>Символ · {zoneIcons[icon].label}<input type="search" placeholder={'Поиск по ' + Object.keys(zoneIcons).length + ' SVG'} value={search} onChange={event => setSearch(event.target.value)}/></label>
+        <label>Символ · {zoneIcons[icon].label}<input type="search" placeholder={'Поиск по ' + librarySymbols.length + ' SVG'} value={search} onChange={event => setSearch(event.target.value)}/></label>
         <div className="zone-icons">{matches.map(([key, { Icon, label }]) =>
           <button type="button" key={key} aria-pressed={key === icon} title={label} aria-label={label} onClick={() => setIcon(key)}><Icon size={18}/></button>)}</div>
         {!matches.length && <small>Символов не найдено</small>}

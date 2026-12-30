@@ -8,13 +8,13 @@ export type StreetDraft = {
   width: string; depth: string; gap: string; parity: 'left' | 'right'; neighbour: string; direction: 'left' | 'right'
 }
 
-export function nextStreetNumber(rows: RackRow[], from = 0) {
+export function nextStreetNumber(rows: RackRow[], from?: number) {
   const numbers = new Set(rows.flatMap(row => {
     const number = row.street && streetNumber(row.street.name)
-    return number ? [number] : []
+    return number === undefined ? [] : [number]
   }))
-  let next = from + 1
-  if (!from) for (const number of numbers) if (number >= next) next = number + 1
+  let next = (from ?? 0) + 1
+  if (from === undefined) for (const number of numbers) if (number >= next) next = number + 1
   while (numbers.has(next)) next++
   if (next <= 999999) return next
   next = 1
@@ -29,7 +29,7 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
   const x = parseMetres(draft.x), y = parseMetres(draft.y), angle = parseMetres(draft.angle)
   const unitM = parseMetres(draft.width), depthM = parseMetres(draft.depth), gapM = both ? parseMetres(draft.gap) : 0
   const count = Number(draft.count)
-  if (!/^\d+$/.test(draft.number) || !Number.isInteger(number) || number < 1 || number > 999999) throw new Error('Укажите целый номер от 1 до 999 999.')
+  if (!/^\d+$/.test(draft.number) || !Number.isInteger(number) || number < 0 || number > 999999) throw new Error('Укажите целый номер от 0 до 999 999.')
   const limit = mode === 'even' ? 499 : mode === 'odd' ? 500 : 999
   if (!Number.isInteger(count) || count < (both ? 2 : 1) || count > limit) throw new Error('Укажите от ' + (both ? 2 : 1) + ' до ' + limit + ' стеллажей. Последний номер не выше 999.')
   if (!validDimension(unitM) || !validDimension(roundM(unitM * (both ? Math.ceil(count / 2) : count)))) throw new Error('Длина секции должна быть не менее 0,001 м с точностью до миллиметра.')
