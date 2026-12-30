@@ -1,8 +1,9 @@
 export type PointM = { x: number; y: number }
 export type Bounds = { minX: number; minY: number; maxX: number; maxY: number }
-export type Section = { id: string; lengthM: number; removed?: true }
-export type StreetSide = { id: string; name: string; side: 'left' | 'right'; odd: boolean; gapM: number; betweenM: number }
-export type RackRow = { id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide; parity?: 'odd' | 'even'; reverse?: true }
+export type Section = { id: string; lengthM: number; depthM?: number; removed?: true }
+export type StreetMode = "both" | "odd" | "even" | "continuous"
+export type StreetSide = { mode?: StreetMode; id: string; name: string; side: 'left' | 'right'; odd: boolean; gapM: number; betweenM: number }
+export type RackRow = { zoneIcon?: string; id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide; parity?: 'odd' | 'even'; reverse?: true }
 
 export const maxSectionsPerRow = 5000
 export const roundM = (value: number) => Math.round(value * 1000) / 1000
@@ -42,8 +43,14 @@ export function rowPoint(row: Pick<RackRow, 'xM' | 'yM' | 'angle'>, along: numbe
   return { x: row.xM + along * Math.cos(angle) - across * Math.sin(angle), y: row.yM + along * Math.sin(angle) + across * Math.cos(angle) }
 }
 
-export function rowCorners(row: RackRow, from = 0, to = rowLength(row)) {
-  return [rowPoint(row, from, 0), rowPoint(row, to, 0), rowPoint(row, to, row.depthM), rowPoint(row, from, row.depthM)]
+export function maxDepth(row: RackRow) {
+  return row.sections.reduce((max, section) => Math.max(max, section.depthM ?? row.depthM), 0)
+}
+
+// Keep the face along the aisle fixed, including for the opposite side.
+export function rowCorners(row: RackRow, from = 0, to = rowLength(row), depth = maxDepth(row)) {
+  const base = row.street?.side === 'right' ? row.depthM - depth : 0
+  return [rowPoint(row, from, base), rowPoint(row, to, base), rowPoint(row, to, base + depth), rowPoint(row, from, base + depth)]
 }
 
 export function boundsOf(points: PointM[]): Bounds {
@@ -68,13 +75,15 @@ export function hitRow(row: RackRow, point: PointM) {
   const angle = row.angle * Math.PI / 180
   const along = dx * Math.cos(angle) + dy * Math.sin(angle)
   const across = -dx * Math.sin(angle) + dy * Math.cos(angle)
-  if (along < 0 || along > rowLength(row) || across < 0 || across > row.depthM) return undefined
+  if (along < 0 || along > rowLength(row)) return undefined
   let end = 0
   const section = row.sections.find(section => {
     end = roundM(end + section.lengthM)
     return along <= end
   })
-  return section?.removed ? undefined : section
+  const depth = section?.depthM ?? row.depthM
+  const distance = row.street?.side === 'right' ? row.depthM - across : across
+  return section?.removed || distance < 0 || distance > depth ? undefined : section
 }
 
 export function rectanglesOverlap(a: PointM[], b: PointM[]) {
@@ -93,19 +102,20 @@ export function rectanglesOverlap(a: PointM[], b: PointM[]) {
 export function rowConflicts(rows: RackRow[]) {
   const conflicts = new Set<string>()
   const entries = rows.flatMap(row => {
-    const spans: { from: number; to: number }[] = []
+    const spans: { from: number; to: number; depth: number }[] = []
     let offset = 0
     for (const section of row.sections) {
       const end = roundM(offset + section.lengthM)
       if (!section.removed) {
         const previous = spans.at(-1)
-        if (previous?.to === offset) previous.to = end
-        else spans.push({ from: offset, to: end })
+        const depth = section.depthM ?? row.depthM
+        if (previous?.to === offset && previous.depth === depth) previous.to = end
+        else spans.push({ from: offset, to: end, depth })
       }
       offset = end
     }
     return spans.map(span => {
-      const corners = rowCorners(row, span.from, span.to)
+      const corners = rowCorners(row, span.from, span.to, span.depth)
       return { row, corners, bounds: boundsOf(corners) }
     })
   }).sort((a, b) => a.bounds.minX - b.bounds.minX)
@@ -183,6 +193,7 @@ export function rectangleFromCorners(start: PointM, end: PointM): RowRectangle |
 
 export function sectionNumber(row: RackRow, index: number) {
   const ordered = row.reverse ? row.sections.length - 1 - index : index
+  if (row.street?.mode === "continuous") return ordered + 1
   return row.street || row.parity ? ordered * 2 + ((row.street ? row.street.odd : row.parity === 'odd') ? 1 : 2) : ordered + 1
 }
 
@@ -206,19 +217,28 @@ export function groupStreets(rows: RackRow[]) {
 export function streetAxis(rows: RackRow[]) {
   const row = rows.find(row => row.street?.side === 'left')
   if (!row?.street) return undefined
-  const offset = -row.street.gapM / 2
+  const single = rows.length === 1
+  const offset = single ? 0 : -row.street.gapM / 2
   return {
     start: rowPoint(row, 0, offset),
     end: rowPoint(row, Math.max(...rows.map(rowLength)), offset),
     angle: row.angle,
-    halfWidth: row.street.gapM / 2 + row.depthM,
+    halfWidth: row.street.gapM / 2 + maxDepth(row),
+    leftExtent: row.street.gapM / 2 + maxDepth(row),
+    rightExtent: single ? 0 : row.street.gapM / 2 + maxDepth(rows.find(item => item !== row)!),
   }
 }
 
 export function createStreet(input: {
   id: string; name: string; xM: number; yM: number; angle: number
-  count: number; unitM: number; depthM: number; gapM: number; betweenM: number; oddOnLeft: boolean; reverse?: boolean
+  mode?: StreetMode; count: number; unitM: number; depthM: number; gapM: number; betweenM: number; oddOnLeft: boolean; reverse?: boolean
 }, newId: () => string): RackRow[] {
+  if (input.mode && input.mode !== 'both') {
+    const { id, name, xM, yM, angle, depthM, mode } = input
+    return [{ id: newId(), name, xM, yM, angle, depthM, ...(input.reverse ? { reverse: true as const } : {}),
+      sections: Array.from({ length: input.count }, () => ({ id: newId(), lengthM: input.unitM })),
+      street: { id, name, mode, side: 'left', odd: mode === 'odd', gapM: 0, betweenM: 0 } }]
+  }
   return (['left', 'right'] as const).map(side => {
     const odd = (side === 'left') === input.oddOnLeft
     const count = odd ? Math.ceil(input.count / 2) : Math.floor(input.count / 2)
@@ -231,5 +251,23 @@ export function createStreet(input: {
       sections: Array.from({ length: count }, () => ({ id: newId(), lengthM: input.unitM })),
       street: { id: input.id, name, side, odd, gapM: input.gapM, betweenM: input.betweenM },
     }
+  })
+}
+
+// Give pre-street imports stable numeric identities without changing their geometry.
+export function asStreets(rows: RackRow[]) {
+  const used = new Set(rows.map(row => row.street && streetNumber(row.street.name)))
+  let next = 1
+  return rows.map((row): RackRow => {
+    if (row.street || row.zoneIcon) return row
+    let number = streetNumber(row.name)
+    if (!number || used.has(number)) {
+      while (used.has(next)) next++
+      number = next++
+    }
+    used.add(number)
+    const name = 'Улица ' + number
+    return { ...row, name, street: { id: 'legacy-' + row.id, name, side: 'left', mode: row.parity ?? 'continuous',
+      odd: row.parity === 'odd', gapM: 0, betweenM: 0 } }
   })
 }

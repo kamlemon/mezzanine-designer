@@ -1,3 +1,4 @@
+import { zoneIcons } from './zone-icons'
 import { groupStreets, isMillimetre, rowPoint, maxSectionsPerRow, rowLength, rowWithin, validDimension } from './geometry'
 import type { RackRow } from './geometry'
 
@@ -8,7 +9,8 @@ export type FloorLayout = { kind: 'geometry'; origin: Origin; rows: RackRow[] } 
 export type Floor = { id: string; name: string; lengthM: number; widthM: number; layout: FloorLayout }
 export type Block = { id: string; name: string; floors: Floor[] }
 export type Warehouse = { id: string; code: string; name: string; updatedAt: string; blocks: Block[]; lastFloorId?: string }
-export type Workspace = { version: 3; warehouses: Warehouse[]; activeFloorId?: string }
+export type ZoneTemplate = { id: string; name: string; icon: string; lengthM: number; widthM: number }
+export type Workspace = { library?: { folders: { id: string; name: string }[]; zones: ZoneTemplate[] }; version: 3; warehouses: Warehouse[]; activeFloorId?: string }
 
 export const defaultDimensions = { lengthM: 48, widthM: 25.8 }
 export function createFloor(name: string, dimensions = defaultDimensions): Floor {
@@ -118,43 +120,51 @@ function parseWarehouse(value: unknown, version: 1 | 2 | 3 | 4): Warehouse {
         const row = asRecord(value)
         const { xM, yM, depthM, angle } = row
         if (!isMillimetre(xM) || !isMillimetre(yM) || !validDimension(depthM) ||
-          !isMillimetre(angle) || angle < 0 || angle >= 360) throw new Error('Некорректная геометрия ряда.')
+          !isMillimetre(angle) || angle < 0 || angle >= 360) throw new Error('Некорректная геометрия объекта.')
         const rowId = id(row.id)
         const items = asList(row.sections)
-        if (!items.length || items.length > maxSectionsPerRow) throw new Error('Недопустимое количество секций в ряду.')
+        if (!items.length || items.length > maxSectionsPerRow) throw new Error('Недопустимое количество секций на стороне улицы.')
         const sections = items.map(value => {
           const section = asRecord(value)
           if (!validDimension(section.lengthM)) throw new Error('У секции неверная длина.')
           if (section.removed !== undefined && section.removed !== true) throw new Error('Некорректное состояние секции.')
-          return { id: id(section.id), lengthM: section.lengthM, ...(section.removed === true ? { removed: true as const } : {}) }
+          if (section.depthM !== undefined && !validDimension(section.depthM)) throw new Error('У секции неверная глубина.')
+          return { ...(validDimension(section.depthM) && { depthM: section.depthM }), id: id(section.id), lengthM: section.lengthM, ...(section.removed === true ? { removed: true as const } : {}) }
         })
         const result: RackRow = { id: rowId, name: asText(row.name, 100), xM, yM, depthM, angle, sections }
+        if (row.zoneIcon !== undefined) {
+          const icon = asText(row.zoneIcon, 60)
+          if (!Object.hasOwn(zoneIcons, icon) || row.street || sections.length !== 1 || sections[0].removed || sections[0].depthM || angle !== 0) throw new Error('Некорректная зона.')
+          result.zoneIcon = icon
+        }
         if (row.reverse === true) result.reverse = true
         else if (row.reverse !== undefined) throw new Error('Неизвестный порядок нумерации.')
         if (row.parity === 'odd' || row.parity === 'even') result.parity = row.parity
         else if (row.parity !== undefined) throw new Error('Неизвестный тип нумерации.')
         if (row.street !== undefined) {
           const street = asRecord(row.street)
-          const { side, odd, gapM, betweenM } = street
-          if ((side !== 'left' && side !== 'right') || typeof odd !== 'boolean' || !validDimension(gapM) ||
+          const { side, odd, gapM, betweenM, mode } = street
+          if (mode !== undefined && mode !== 'odd' && mode !== 'even' && mode !== 'continuous') throw new Error('Неизвестный тип улицы.')
+          if ((side !== 'left' && side !== 'right') || typeof odd !== 'boolean' || !(mode ? gapM === 0 : validDimension(gapM)) ||
             !isMillimetre(betweenM) || betweenM < 0 || betweenM > 1_000_000) throw new Error('У улицы неверные параметры.')
-          result.street = { id: asText(street.id, 96), name: asText(street.name, 100), side, odd, gapM, betweenM }
+          result.street = { mode, id: asText(street.id, 96), name: asText(street.name, 100), side, odd, gapM: Number(gapM), betweenM }
         }
-        if (!validDimension(rowLength(result)) || !rowWithin(result, lengthM, widthM)) throw new Error('Ряд выходит за границы этажа.')
+        if (!validDimension(rowLength(result)) || !rowWithin(result, lengthM, widthM)) throw new Error('Объект выходит за границы этажа.')
         return result
       })
       for (const [streetId, pair] of groupStreets(rows)) {
         id(streetId)
         const [a, b] = pair
-        if (pair.length !== 2 || !a.street || !b.street || a.street.side === b.street.side || a.street.odd === b.street.odd ||
+        if (a.street?.mode && pair.length === 1 && a.street.side === 'left' && a.street.odd === (a.street.mode === 'odd')) continue
+        if (a.street?.mode || b?.street?.mode || pair.length !== 2 || !a.street || !b.street || a.street.side === b.street.side || a.street.odd === b.street.odd ||
           a.angle !== b.angle || a.street.name !== b.street.name || a.street.gapM !== b.street.gapM || a.street.betweenM !== b.street.betweenM) {
-          throw new Error('Улица должна содержать два согласованных ряда.')
+          throw new Error('Улица должна содержать две согласованные стороны.')
         }
         const left = a.street.side === 'left' ? a : b
         const right = left === a ? b : a
         const opposite = rowPoint(left, 0, -(left.street!.gapM + right.depthM))
         if (Math.abs(opposite.x - right.xM) > .0011 || Math.abs(opposite.y - right.yM) > .0011) {
-          throw new Error('Ряды улицы должны располагаться напротив друг друга.')
+          throw new Error('Стороны улицы должны располагаться напротив друг друга.')
         }
       }
       return {

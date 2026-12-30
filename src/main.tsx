@@ -1,3 +1,4 @@
+import { useErrors } from './notifications'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Pencil, Plus, Ruler, Settings2, Sun, X } from 'lucide-react'
@@ -116,6 +117,7 @@ function Drawing({ rack, projection, selected, visible, light, grid, zoom, setZo
 }
 
 function App({ initial }: { initial: Workspace }) {
+  const [libraryHost, setLibraryHost] = useState<HTMLDivElement | null>(null)
   const [workspace, setWorkspace] = useState(initial)
   const [route, setRoute] = useState(routeFromHash)
   const [rename, setRename] = useState<{ floorId: string; name: string }>()
@@ -125,7 +127,7 @@ function App({ initial }: { initial: Workspace }) {
   const geometryDirty = useRef(false)
   const reportDirty = useCallback((dirty: boolean) => { geometryDirty.current = dirty }, [])
   const clearDraftName = useCallback(() => setDraftFloor(undefined), [])
-  const [storageError, setStorageError] = useState('')
+  const { report: setStorageError, deck } = useErrors()
   const [selected, setSelected] = useState('R-04')
   const [shelf, setShelf] = useState('Каркас')
   const [projection, setProjection] = useState<Projection>('Фронт')
@@ -161,7 +163,7 @@ function App({ initial }: { initial: Workspace }) {
   async function renameFloor() {
     if (!rename || renaming) return
     const name = rename.name.trim()
-    if (!name) { setStorageError('Введите имя этажа.'); return }
+    if (!name) { setStorageError('Введите имя этажа.', () => document.querySelector<HTMLInputElement>('.floor-rename input')?.focus()); return }
     if (editingGeometry) {
       setDraftFloor({ id: rename.floorId, name })
       setRename(undefined)
@@ -266,7 +268,7 @@ function App({ initial }: { initial: Workspace }) {
         <nav className="views" aria-label="Редакторы"><button className={!rack ? 'current' : ''} onClick={() => navigate('plan', floor?.id)}><LayoutGrid size={14}/> План этажа</button><button className={rack ? 'current' : ''} onClick={() => navigate('rack', floor?.id)}><Box size={15}/> Стеллаж</button></nav>
         <div className="top-actions"><span className="demo"><i/> {isDemo || rack ? 'Демо-проект' : 'Локальный проект'}</span><button className="outline" onClick={exportDrawing}><ArrowDownToLine size={15}/> Экспорт <span>PNG</span></button></div></>}
     </header>
-    {storageError && <p className="storage-banner" role="alert">{storageError}</p>}
+    {deck}
     {screen === 'projects' ? <ProjectCatalog workspace={workspace} managedId={route.screen === 'projects' ? route.id : undefined}
       manage={id => navigate('projects', id)} openFloor={openFloor} change={change}
       preview={previewFloor => previewFloor.layout.kind === 'geometry'
@@ -312,7 +314,7 @@ function App({ initial }: { initial: Workspace }) {
                 </button>)}
               </div>
             })}
-          </div>}</> : <div className="side-section"><div className="section-title">Стеллажи</div><button className="layer" onClick={() => navigate('rack', floor?.id)}><Box size={15}/> МЗ-2700 <ArrowRight size={14}/></button></div>}
+          </div>}</> : editingGeometry ? <div ref={setLibraryHost} className="library-host"/> : <div className="side-section"><div className="section-title">Стеллажи</div><button className="layer" onClick={() => navigate('rack', floor?.id)}><Box size={15}/> МЗ-2700 <ArrowRight size={14}/></button></div>}
           {!rack && <div className="side-section calculation-panel"><div className="section-title">Расчёт</div>
             <dl><div><dt>Площадь</dt><dd>—</dd></div><div><dt>Объём</dt><dd>—</dd></div><div><dt>Вместимость</dt><dd>—</dd></div></dl>
           </div>}
@@ -321,7 +323,7 @@ function App({ initial }: { initial: Workspace }) {
             if (event.currentTarget.hasPointerCapture(event.pointerId)) setPanelWidth(Math.min(330, Math.max(190, event.clientX)))
           }}/>
         </aside>}
-        {editingGeometry && floor && active ? <GeometryEditor key={floor.id} floor={floor} blockName={active.block.name}
+        {editingGeometry && floor && active ? <GeometryEditor report={setStorageError} libraryHost={libraryHost} library={workspace.library} key={floor.id} floor={floor} blockName={active.block.name}
           showInspector={right} light={light} grid={grid} visible={visible} change={change}
           viewing={viewingGeometry} setViewing={setViewingGeometry} draftName={draftFloor?.id === floor.id ? draftFloor.name : undefined}
           clearDraftName={clearDraftName} onDirtyChange={reportDirty}

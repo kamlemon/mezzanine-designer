@@ -1,3 +1,4 @@
+import { useErrors } from './notifications'
 import { useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Building2, FolderOpen, Grid2X2, Layers3, LayoutGrid, List, Pencil, Plus, Settings2, Trash2, Upload, X } from 'lucide-react'
@@ -44,7 +45,15 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
   const [edit, setEdit] = useState<Edit>()
   const [removal, setRemoval] = useState<Removal>()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const { report, deck } = useErrors()
+  function setError(message: string) {
+    const field = /код/i.test(message) ? 'code' : /размер/i.test(message) ? 'length' : /этажей/i.test(message) ? 'count' : 'name'
+    report(message, () => {
+      const widthInvalid = field === 'length' && validDimension(parseMetres(document.querySelector<HTMLInputElement>('dialog [name=length]')?.value ?? null))
+      const control = document.querySelector<HTMLElement>('dialog [name="' + (widthInvalid ? 'width' : field) + '"], dialog .danger, .projects-heading .outline')
+      control?.focus()
+    })
+  }
   const [notice, setNotice] = useState('')
   const picker = useRef<HTMLInputElement>(null)
   const managed = workspace.warehouses.find(item => item.id === managedId)
@@ -70,8 +79,8 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
 
   async function run(action: () => Promise<void>) {
     if (busy) return
-    setBusy(true); setError(''); setNotice('')
-    try { await action() }
+    setBusy(true); setNotice('')
+    try { await action(); setError('') }
     catch (failure) { setError(failure instanceof Error ? failure.message : 'Операцию выполнить не удалось.') }
     finally { setBusy(false) }
   }
@@ -91,7 +100,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
     void run(async () => {
       if (!name || name.length > 100) throw new Error('Введите название от 1 до 100 символов.')
       if (kind === 'warehouse' && !/^[A-Z0-9_-]{1,32}$/.test(code)) throw new Error('Код склада должен содержать от 1 до 32 латинских букв, цифр, дефисов или подчёркиваний.')
-      if (kind === 'block' && !edit.blockId && (!Number.isInteger(count) || count < 0 || count > 100)) throw new Error('Укажите от 0 до 100 этажей.')
+      if (kind === 'block' && !edit.blockId && (!values.get('count') || !Number.isInteger(count) || count < 0 || count > 100)) throw new Error('Укажите от 0 до 100 этажей.')
       if ((kind === 'floor' && currentFloor?.layout.kind !== 'demo') || (kind === 'block' && !edit.blockId && count > 0)) {
         if (!validDimension(lengthM) || !validDimension(widthM)) throw new Error('Введите размеры от 0,001 до 1 000 000 м, до трёх знаков после запятой.')
       }
@@ -117,7 +126,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
             floor.name = name
             if (floor.layout.kind === 'geometry') {
               if (floor.layout.rows.some(row => !rowWithin(row, lengthM, widthM))) {
-                throw new Error('Новые размеры этажа оставляют ряды за его границами.')
+                throw new Error('Новые размеры этажа оставляют объекты за его границами.')
               }
               Object.assign(floor, dimensions)
             }
@@ -240,10 +249,10 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
         </article>
       })}</div>
     </>}
-    {error && !edit && !removal && <p className="project-error" role="alert">{error}</p>}
+    {!edit && !removal && deck}
     {notice && <p className="project-message" role="status">{notice}</p>}
     {edit && <Modal title={editTitle} busy={busy} close={() => { setEdit(undefined); setError('') }}>
-      <form className="project-form" onSubmit={submit}>
+      <form className="project-form" noValidate onSubmit={submit}>
         <label>Название {edit.kind === 'warehouse' ? 'склада' : edit.kind === 'block' ? 'блока' : 'этажа'}<input name="name" required maxLength={100} defaultValue={existing?.name} autoFocus/></label>
         {edit.kind === 'warehouse' && <label>Код склада<input name="code" required maxLength={32} placeholder="WH-01" defaultValue={currentWarehouse?.code}/></label>}
         {edit.kind === 'block' && !editing && <label>Количество этажей<input name="count" type="number" min="0" max="100" step="1" defaultValue="1" required/></label>}
@@ -251,13 +260,13 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
           <label>Длина, м<input name="length" inputMode="decimal" defaultValue={formatMetres(currentFloor?.lengthM ?? defaultDimensions.lengthM, false)} required/></label>
           <label>Ширина, м<input name="width" inputMode="decimal" defaultValue={formatMetres(currentFloor?.widthM ?? defaultDimensions.widthM, false)} required/></label>
         </div>}
-        {error && <p role="alert">{error}</p>}
+        {deck}
         <button className="primary" disabled={busy}>{editing ? 'Сохранить' : 'Создать'}</button>
       </form>
     </Modal>}
     {removal && <Modal title={'Удалить «' + removal.label + '»?'} busy={busy} close={() => { setRemoval(undefined); setError('') }}>
       <p className="removal-text">{removal.contents} Восстановить удалённые данные можно из заранее экспортированного JSON.</p>
-      {error && <p role="alert">{error}</p>}
+      {deck}
       <div className="project-actions"><button className="outline" autoFocus disabled={busy} onClick={() => { setRemoval(undefined); setError('') }}>Отмена</button><button className="outline danger" disabled={busy} onClick={() => void remove()}>Удалить</button></div>
     </Modal>}
   </section>

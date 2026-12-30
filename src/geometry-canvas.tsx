@@ -1,3 +1,4 @@
+import { zoneIcons } from './zone-icons'
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 import { boundsOf, hitRow, placement, rectangleFromCorners, rectanglesOverlap, roundM, rowConflicts, rowCorners, streetAxis } from './geometry'
@@ -28,6 +29,9 @@ type Gesture = { start: PointM } & (
 )
 
 export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera, tool, snap, selected, sectionIds, conflicts, select, move, clone, editing, preview, streetPreview, updateDraft, miniature = false }: Props) {
+  const symbols = useRef<HTMLDivElement>(null)
+  const icons = useRef(new Map<string, HTMLImageElement>())
+  const [revision, redraw] = useState(0)
   const ref = useRef<HTMLCanvasElement>(null)
   const gesture = useRef<Gesture | undefined>(undefined)
   const transient = useRef<RackRow[] | undefined>(undefined)
@@ -37,6 +41,18 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   const [box, setBox] = useState<Bounds>()
   const [measure, setMeasure] = useState<PointM[]>([])
   const rows = floor.layout.kind === 'geometry' ? floor.layout.rows : []
+  const keys = [...new Set(rows.flatMap(row => row.zoneIcon ? [row.zoneIcon] : []))]
+  useEffect(() => {
+    const cache = icons.current
+    symbols.current?.querySelectorAll('svg').forEach(svg => {
+      const key = svg.dataset.icon!
+      if (cache.has(key)) return
+      const image = new Image()
+      cache.set(key, image)
+      image.onload = () => redraw(value => value + 1)
+      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
+    })
+  }, [keys.join(',')])
   const ppm = Math.min(Math.max(1, size.width - (miniature ? 30 : 190)) / floor.lengthM, Math.max(1, size.height - (miniature ? 34 : 234)) / floor.widthM) * camera.zoom
   const view = {
     x: size.width / 2 - floor.lengthM * ppm / 2 + camera.pan.x,
@@ -75,13 +91,13 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     context.scale(dpr, dpr)
     const moved = new Map(draft?.map(row => [row.id, row]))
     if (preview) moved.set(preview.id, preview)
-    const streetPreviewIds = new Set(streetPreview?.map(row => row.id))
-    const candidates = rows.filter(row => !streetPreviewIds.has(row.id)).map(row => moved.get(row.id) ?? row)
+    const streetPreviewIds = new Set(streetPreview?.map(row => row.street?.id))
+    const candidates = rows.filter(row => !streetPreviewIds.has(row.street?.id)).map(row => moved.get(row.id) ?? row)
     if (preview && !rows.some(row => row.id === preview.id)) candidates.push(preview)
     if (streetPreview) candidates.push(...streetPreview)
     const drawnConflicts = draft || preview || streetPreview ? rowConflicts(candidates) : conflicts
-    paintGeometry(context, { floor, view, viewport: size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts: drawnConflicts, marquee: box, measure, miniature })
-  }, [floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts, box, measure, miniature, rows])
+    paintGeometry(context, { icons: icons.current, floor, view, viewport: size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts: drawnConflicts, marquee: box, measure, miniature })
+  }, [revision, floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts, box, measure, miniature, rows])
 
   function clearGesture() {
     gesture.current = undefined
@@ -128,7 +144,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
         const dx = point.x - axis.start.x, dy = point.y - axis.start.y
         const along = dx * Math.cos(angle) + dy * Math.sin(angle)
         const across = -dx * Math.sin(angle) + dy * Math.cos(angle)
-        if (along >= 0 && along <= Math.hypot(axis.end.x - axis.start.x, axis.end.y - axis.start.y) && Math.abs(across) <= axis.halfWidth) {
+        if (along >= 0 && along <= Math.hypot(axis.end.x - axis.start.x, axis.end.y - axis.start.y) && across >= -axis.rightExtent && across <= axis.leftExtent) {
           gesture.current = { kind: 'draft-move', start, initial: first, streetOrigin: axis.start, streetRows: streetPreview }
         }
       }
@@ -151,7 +167,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
         const streetIds = new Set(group.flatMap(row => row.street ? [row.street.id] : []))
         for (const row of rows) if (row.street && streetIds.has(row.street.id) && !group.includes(row)) group.push(row)
       }
-      const copy = Boolean(modifier && match.row.street && pairedIds.size === 2 && [...pairedIds].every(id => selected.has(id)) && !sectionIds?.size)
+      const copy = Boolean(modifier && match.row.street && pairedIds.size > 0 && [...pairedIds].every(id => selected.has(id)) && !sectionIds?.size)
       gesture.current = { kind: 'move', start, rows: copy ? group.filter(row => pairedIds.has(row.id)) : group, hit: match.row, section: match.section, alreadySelected, modifier, clone: copy }
       if (!alreadySelected && !modifier) select?.([match.row.id], match.section)
     }
@@ -223,7 +239,10 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     clearGesture()
   }
 
-  return <><canvas ref={ref} aria-label="Технический план мезонина"
+  return <><div hidden ref={symbols}>{keys.map(key => {
+    const { Icon } = zoneIcons[key]
+    return <Icon key={key} data-icon={key} color="#32b3a4" size={128}/>
+  })}</div><canvas ref={ref} aria-label="Технический план мезонина"
     className={'drawing ' + (grid ? 'grid ' : '') + (light ? 'light ' : '') + (miniature ? 'miniature' : tool)}
     onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={clearGesture} onLostPointerCapture={clearGesture}
   />
