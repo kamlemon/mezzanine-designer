@@ -1,10 +1,10 @@
 import { ArrowDownUp, Crosshair, Grid2X2, Hash, Move, X } from 'lucide-react'
-import { boundsOf, rowCorners, createStreet, groupStreets, isMillimetre, parseMetres, roundM, streetAxis, streetNumber, validDimension } from './geometry'
+import { boundsOf, mm, streetLimit, rowCorners, createStreet, groupStreets, isMillimetre, parseMetres, roundM, streetAxis, streetNumber, validDimension } from './geometry'
 import type { RackRow, StreetMode } from './geometry'
 import { formatMetres, newId } from './projects'
 
 export type StreetDraft = {
-  mode?: StreetMode; wall?: string; inset?: string; id: string; original?: RackRow[]; copying?: boolean; reverse: boolean; number: string; x: string; y: string; angle: string; count: string
+  mode?: StreetMode; rectangleM?: number; wall?: string; inset?: string; id: string; original?: RackRow[]; copying?: boolean; reverse: boolean; number: string; x: string; y: string; angle: string; count: string
   width: string; depth: string; evenDepth?: string; gap: string; parity: 'left' | 'right'; neighbour: string; direction: 'left' | 'right'
 }
 
@@ -30,7 +30,7 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
   const unitM = parseMetres(draft.width), depthM = parseMetres(draft.depth), gapM = both ? parseMetres(draft.gap) : 0
   const count = Number(draft.count)
   if (!/^\d+$/.test(draft.number) || !Number.isInteger(number) || number < 0 || number > 999999) throw new Error('Укажите целый номер от 0 до 999 999.')
-  const limit = mode === 'even' ? 499 : mode === 'odd' ? 500 : 999
+  const limit = streetLimit(mode)
   if (!Number.isInteger(count) || count < (both ? 2 : 1) || count > limit) throw new Error('Укажите от ' + (both ? 2 : 1) + ' до ' + limit + ' стеллажей. Последний номер не выше 999.')
   if (!validDimension(unitM) || !validDimension(roundM(unitM * (both ? Math.ceil(count / 2) : count)))) throw new Error('Длина секции должна быть не менее 0,001 м с точностью до миллиметра.')
   const split = both && draft.evenDepth !== undefined
@@ -39,16 +39,17 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
   if (!validDimension(evenDepthM)) throw new Error('Проверьте глубину чётных стеллажей.')
   if (both && !validDimension(gapM)) throw new Error('Проверьте проход внутри улицы.')
   if (!isMillimetre(x)) throw new Error('Проверьте координату X.')
-  if (!isMillimetre(y) || angle !== 0 && angle !== 90) throw new Error('Проверьте координату Y и ориентацию.')
+  const legacyAngle = !both && draft.original?.length === 1 && draft.original[0].angle === angle
+  if (!isMillimetre(y) || angle !== 0 && angle !== 90 && !legacyAngle) throw new Error('Проверьте координату Y и ориентацию.')
   const group = draft.neighbour && groupStreets(rows).get(draft.neighbour)
   const axis = group ? streetAxis(group) : undefined
   if (draft.neighbour && (!axis || axis.angle !== 0 && axis.angle !== 90)) throw new Error('Выберите горизонтальную или вертикальную соседнюю улицу.')
-  const result = createStreet({ xM: x, yM: y, angle: axis?.angle ?? angle, evenDepthM, mode, id: draft.id, name: 'Улица ' + number, count, unitM, depthM, gapM, betweenM: 0, oddOnLeft: draft.parity === 'left', reverse: draft.reverse }, nextId)
+  const result = createStreet({ rectangleM: draft.rectangleM, xM: x, yM: y, angle: axis?.angle ?? angle, evenDepthM, mode, id: draft.id, name: 'Улица ' + number, count, unitM, depthM, gapM, betweenM: 0, oddOnLeft: draft.parity === 'left', reverse: draft.reverse }, nextId)
     .map(row => {
       const original = draft.original?.find(item => both && draft.original?.length === 2
         ? item.street?.odd === row.street?.odd : item.street?.side === row.street?.side)
       if (!original) return row
-      const keepLengths = unitM === draft.original?.[0].sections[0].lengthM
+      const keepLengths = !draft.rectangleM && unitM === draft.original?.[0].sections[0].lengthM
       const keepDepths = row.depthM === original.depthM
       return {
         ...row,
@@ -61,10 +62,10 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
     })
   if (axis) {
     const own = streetAxis(result)!
-    const spacing = draft.direction === 'right' ? -(axis.rightExtent + own.leftExtent) : axis.leftExtent + own.rightExtent
-    const dx = axis.start.x - own.start.x - (axis.angle === 90 ? spacing : 0)
-    const dy = axis.start.y - own.start.y + (axis.angle === 0 ? spacing : 0)
-    return result.map(row => ({ ...row, xM: roundM(row.xM + dx), yM: roundM(row.yM + dy) }))
+    const spacing = draft.direction === 'right' ? -(mm(axis.rightExtent) + mm(own.leftExtent)) : mm(axis.leftExtent) + mm(own.rightExtent)
+    const dx = mm(axis.start.x) - mm(own.start.x) - (axis.angle === 90 ? spacing : 0)
+    const dy = mm(axis.start.y) - mm(own.start.y) + (axis.angle === 0 ? spacing : 0)
+    return result.map(row => ({ ...row, xM: (mm(row.xM) + dx) / 1000, yM: (mm(row.yM) + dy) / 1000 }))
   }
   if (!draft.wall || !floor) return result
   const inset = parseMetres(draft.inset ?? '0')
@@ -89,7 +90,7 @@ export function streetDraftFromRows(rows: RackRow[], floorRows: RackRow[], copyi
   return {
     mode: left.street.mode ?? "both", id: copying ? newId() : left.street.id, original: rows, copying,
     number: String(number), x: fmt(copying ? copyX : axis.start.x), y: fmt(copying ? copyY : axis.start.y),
-    angle: axis.angle === 90 ? '90' : '0', reverse: Boolean(left.reverse),
+    angle: String(axis.angle), reverse: Boolean(left.reverse),
     count: String(rows.reduce((sum, row) => sum + row.sections.length, 0)),
     width: fmt(left.sections[0].lengthM), depth: fmt(odd.depthM),
     evenDepth: even && even.depthM !== odd.depthM ? fmt(even.depthM) : undefined, gap: fmt(left.street.gapM || 3),
@@ -107,7 +108,10 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
   const axis = preview && (draft.neighbour || draft.wall) ? streetAxis(preview) : undefined
   const calculated = axis ? { x: formatMetres(axis.start.x, false), y: formatMetres(axis.start.y, false), angle: formatMetres(axis.angle, false) } : undefined
   const angle = calculated?.angle ?? draft.angle
-  const update = (patch: Partial<StreetDraft>) => onChange({ ...draft, ...patch })
+  const update = (patch: Partial<StreetDraft>) => {
+    const resized = patch.width !== undefined || patch.count !== undefined || patch.mode !== undefined
+    onChange({ ...draft, ...patch, ...(resized && { rectangleM: undefined }) })
+  }
   const paired = !draft.mode || draft.mode === 'both'
   const split = paired && draft.evenDepth !== undefined
   const numberField = (key: 'x' | 'y' | 'width' | 'depth' | 'evenDepth' | 'gap', label: string, accessible: string) => {
@@ -143,6 +147,7 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
           {numberField('width', 'Длина секции', 'Длина секции, м')}
           {split ? numberField('gap', 'Проход', 'Проход внутри улицы, м') : numberField('depth', 'Глубина секции', 'Глубина секции, м')}
         </div>
+        {draft.rectangleM && <small>Длина улицы {formatMetres(draft.rectangleM)} м · остаток распределён по секциям</small>}
         {paired && <label className="street-depth-toggle">
           <input type="checkbox" checked={split} onChange={event => update({ evenDepth: event.target.checked ? draft.depth : undefined })}/>
           Разные глубины стеллажей
@@ -158,6 +163,7 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
           {numberField('x', 'Ось X', 'Координата X, м')}
           {numberField('y', 'Ось Y', 'Координата Y, м')}
         </div>
+        {angle !== '0' && angle !== '90' && <small>Исходный угол {angle}° сохранится до выбора ориентации</small>}
         <div className="street-orientation" role="group" aria-label="Ориентация">
           {(['0', '90'] as const).map(value => <button key={value} type="button" aria-pressed={angle === value} onClick={() =>
             update({ ...(calculated ?? {}), neighbour: '', angle: value })}>{value === '0' ? 'Горизонтально' : 'Вертикально'}</button>)}

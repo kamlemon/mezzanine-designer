@@ -1,4 +1,4 @@
-import { boundsOf, groupStreets, rowCorners, rowPoint, rowLength, sectionNumber, streetAxis, streetNumber } from './geometry'
+import { boundsOf, groupStreets, rowCorners, rowPoint, rowLength, sectionNumber, streetNumber } from './geometry'
 import type { Bounds, Guide, PointM, RackRow } from './geometry'
 import { formatMetres } from './projects'
 import type { Floor } from './projects'
@@ -7,16 +7,40 @@ export type View = { x: number; y: number; ppm: number }
 export const toPixel = (view: View, p: PointM) => ({ x: view.x + p.x * view.ppm, y: view.y - p.y * view.ppm })
 export const toMetres = (view: View, p: PointM) => ({ x: (p.x - view.x) / view.ppm, y: (view.y - p.y) / view.ppm })
 
+// Editor commands replace each affected row. Immutable rows can share their
+// world-space measurements across camera frames, thumbnails and hit targets.
+function measureRow(row: RackRow) {
+  const radians = row.angle * Math.PI / 180
+  const cos = Math.abs(Math.cos(radians)), sin = Math.abs(Math.sin(radians))
+  let font = Infinity
+  let hasGaps = false
+  for (const section of row.sections) {
+    if (section.removed || section.depthM) hasGaps = true
+    if (section.removed || row.zoneIcon) continue
+    const depth = section.depthM ?? row.depthM
+    font = Math.min(font, .8 / (2.1 * (cos / section.lengthM + sin / depth)), .8 / (sin / section.lengthM + cos / depth))
+  }
+  return { font, hasGaps, length: rowLength(row), corners: rowCorners(row) }
+}
+const measurements = new WeakMap<RackRow, ReturnType<typeof measureRow>>()
+function metrics(row: RackRow) {
+  const cached = measurements.get(row)
+  if (cached) return cached
+  const value = measureRow(row)
+  measurements.set(row, value)
+  return value
+}
+
 type PlanLabel = { id: string; side: 'bottom' | 'right'; label: string; width: number; height: number; rowIds: string[]
   x: number; y: number; at: number; fontSize: number }
 
-export function streetLabels(rows: RackRow[], view: View, bounds: { lengthM: number; widthM: number }, viewport: { width: number; height: number }) {
+export function streetLabels(rows: RackRow[], view: View, bounds: { lengthM: number; widthM: number }, viewport: { width: number; height: number }, interactive = false) {
   const result: PlanLabel[] = []
   const thickness = 18
   for (const [id, group] of groupStreets(rows)) {
     const row = group[0]
     const vertical = Math.abs(Math.sin(row.angle * Math.PI / 180)) > .7
-    const box = boundsOf(group.flatMap(item => rowCorners(item).map(point => toPixel(view, point))))
+    const box = boundsOf(group.flatMap(item => metrics(item).corners.map(point => toPixel(view, point))))
     const at = vertical ? (box.minX + box.maxX) / 2 : (box.minY + box.maxY) / 2
     const span = vertical ? box.maxX - box.minX : box.maxY - box.minY
     const side = vertical ? 'bottom' : 'right'
@@ -32,6 +56,8 @@ export function streetLabels(rows: RackRow[], view: View, bounds: { lengthM: num
       Math.abs(other.at - at) + .01 < (length + (vertical ? other.width : other.height)) / 2)
     while (overlaps.some(other => Math.abs((vertical ? other.y : other.x) - radial) < thickness - .01)) radial += thickness
     const x = vertical ? at : radial, y = vertical ? radial : at
+    // Match the fixed heading and toolbar bands of the interactive canvas.
+    if (interactive && viewport.height >= 480 && (y - height / 2 < 100 || y + height / 2 > viewport.height - 74)) continue
     if (x + width / 2 < 0 || y + height / 2 < 0 || x - width / 2 > viewport.width || y - height / 2 > viewport.height) continue
     result.push({ id, side, label, width, height, rowIds: group.map(item => item.id), x, y, at, fontSize })
   }
@@ -144,20 +170,11 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
   const streetPreviewIds = new Set(streetPreview?.map(row => row.id))
   if (streetPreview) items.push(...streetPreview)
   // Calculate one type size for the sheet, reserving room for any three digits.
-  const rackFont = items.reduce((size, row) => {
-    if (row.zoneIcon) return size
-    const radians = row.angle * Math.PI / 180
-    const cos = Math.abs(Math.cos(radians)), sin = Math.abs(Math.sin(radians))
-    return row.sections.reduce((minimum, section) => {
-      if (section.removed) return minimum
-      const depth = section.depthM ?? row.depthM
-      return Math.min(minimum, .8 / (2.1 * (cos / section.lengthM + sin / depth)), .8 / (sin / section.lengthM + cos / depth))
-    }, size)
-  }, Infinity) * view.ppm
+  const rackFont = items.reduce((size, row) => Math.min(size, metrics(row).font), Infinity) * view.ppm
   for (const row of items) {
     const isPreview = preview?.id === row.id || streetPreviewIds.has(row.id)
     if (!isPreview && !visible[1]) continue
-    const corners = rowCorners(row)
+    const { corners, hasGaps, length } = metrics(row)
     const b = boundsOf(corners.map(p))
     if (b.maxX < -24 || b.minX > viewport.width + 24 || b.maxY < -24 || b.minY > viewport.height + 24) continue
     const active = isPreview || selected.has(row.id)
@@ -194,15 +211,19 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     c.save()
     c.lineWidth = active || invalid ? 1 : Math.min(1, Math.max(.45, row.depthM * view.ppm * .095))
     if (isPreview) c.setLineDash([6, 3])
-    const hasGaps = row.sections.some(section => section.removed || section.depthM)
     if (!hasGaps) polygon(corners, color, fill)
     c.setLineDash([])
-    const sectionPixels = rowLength(row) * view.ppm / row.sections.length
+    const sectionPixels = length * view.ppm / row.sections.length
     if (sectionPixels >= 2.5 || active || hasGaps) {
       let start = 0
       row.sections.forEach((section, index) => {
         const end = start + section.lengthM
-        if (section.removed) { start = end; return }
+        if (section.removed ||
+          (row.angle === 90 && (view.y - (row.yM + end) * view.ppm > viewport.height || view.y - (row.yM + start) * view.ppm < 0)) ||
+          (row.angle === 0 && (view.x + (row.xM + end) * view.ppm < 0 || view.x + (row.xM + start) * view.ppm > viewport.width))) {
+          start = end
+          return
+        }
         const depthM = section.depthM ?? row.depthM
         const base = row.street?.side === 'right' ? row.depthM - depthM : 0
         if (hasGaps) polygon(rowCorners(row, start, end, depthM), color, fill)
@@ -227,9 +248,9 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
           }
           c.restore()
         }
-        if (!miniature) {
+        if (!miniature && rackFont >= 5) {
           const center = p(rowPoint(row, (start + end) / 2, base + depthM / 2))
-          if (rackFont >= 5) text(String(sectionNumber(row, index)), center.x, center.y, active || invalid ? color : light ? '#8a431e' : '#ffe1c9', rackFont)
+          text(String(sectionNumber(row, index)), center.x, center.y, active || invalid ? color : light ? '#8a431e' : '#ffe1c9', rackFont)
         }
         start = end
       })
@@ -242,7 +263,7 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
   }
 
   if (visible[1] && !miniature) {
-    const labels = streetLabels(items, view, floor, viewport)
+    const labels = streetLabels(items, view, floor, viewport, true)
     c.save()
     const rail = light ? '#efeff2' : '#252c36'
     c.fillStyle = rail
@@ -271,7 +292,7 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     for (const pair of groupStreets(items).values()) {
       order++
       const row = pair.find(item => item.street?.side === 'left')
-      if (!row?.street) continue
+      if (!row?.street || row.street.gapM * view.ppm <= 20) continue
       const streetNumber = row.street.name.match(/\d+/)?.[0] ?? String(order)
       let along = 0
       row.sections.forEach((section, index) => {
