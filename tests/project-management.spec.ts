@@ -26,7 +26,7 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.getByLabel('Длина, м').fill('30')
   await page.getByLabel('Ширина, м').fill('14')
   await page.getByRole('button', { name: 'Создать', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 01' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 1' })).toBeVisible()
   await page.getByRole('button', { name: 'Редактировать блок Блок Б' }).click()
   await page.getByLabel('Название блока').fill('Блок отгрузки')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
@@ -37,7 +37,7 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.getByLabel('Ширина, м').fill('8')
   await page.getByRole('button', { name: 'Создать', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Открыть этаж Антресоль' })).toBeVisible()
-  await page.getByRole('button', { name: 'Редактировать этаж Этаж 02' }).click()
+  await page.getByRole('button', { name: 'Редактировать этаж Этаж 2' }).click()
   await page.getByLabel('Название этажа').fill('Хранение')
   await page.getByLabel('Длина, м').fill('20,125')
   await page.getByLabel('Ширина, м').fill('10')
@@ -50,12 +50,12 @@ test('manage a hierarchy, restore separate floors, and confirm cascading deletio
   await page.getByRole('button', { name: 'Открыть этаж Хранение' }).click()
   await expect(page.getByRole('heading', { name: 'План мезонина' })).toBeVisible()
   await expect(page.locator('.drawing-heading')).toContainText('20,125 × 10 м · 201,25 м²')
-  await expect(page.getByRole('button', { name: 'Стеллажные ряды' })).toHaveCount(0)
+  await expect(page.getByText('Ряд R-04', { exact: true })).toHaveCount(0)
   const floorUrl = page.url()
   await page.reload()
   await expect(page.locator('.drawing-heading')).toContainText('20,125 × 10 м · 201,25 м²')
   await page.screenshot({ path: testInfo.outputPath('custom-floor.png') })
-  await page.getByRole('button', { name: 'Этаж 01', exact: true }).click()
+  await page.getByRole('button', { name: 'Этаж 1', exact: true }).click()
   await expect(page.locator('.drawing-heading')).toContainText('420 м²')
   await expect(page).not.toHaveURL(floorUrl)
 
@@ -93,7 +93,7 @@ test('project JSON restores data and rejects duplicate or malformed imports', as
   expect(file.suggestedFilename()).toBe('EX-01.json')
   const path = await file.path()
   const exported = JSON.parse(await readFile(path, 'utf8'))
-  expect(exported.version).toBe(2)
+  expect(exported.version).toBe(4)
   expect(exported.warehouse.blocks[0].floors[0]).toMatchObject({ lengthM: 12.345, widthM: 25.8 })
   expect(exported.warehouse.blocks[0].floors[0]).not.toHaveProperty('lengthMm')
 
@@ -112,7 +112,7 @@ test('project JSON restores data and rejects duplicate or malformed imports', as
   await expect(page.getByRole('heading', { name: 'Зона экспорта' })).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Проект импортирован')
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 01' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Открыть этаж Этаж 1' })).toBeVisible()
 })
 
 test('independent tabs preserve both concurrent writes', async ({ context, page }) => {
@@ -174,8 +174,8 @@ test('migrates the existing IndexedDB in place while preserving project links', 
     }
   }))
   expect(migrated).toMatchObject({
-    version: 2,
-    catalog: { version: 2, activeFloorId: 'legacy-floor', warehouses: [{
+    version: 3,
+    catalog: { version: 3, activeFloorId: 'legacy-floor', warehouses: [{
       id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
         id: 'legacy-block', floors: [{
           id: 'legacy-floor', lengthM: 12.345, widthM: 25.8, layout: { origin: { xM: 0, yM: 0 } },
@@ -201,7 +201,7 @@ test('imports the old JSON format, then exports the same project in metres', asy
   await page.getByRole('button', { name: 'Экспорт JSON' }).click()
   const exported = JSON.parse(await readFile(await (await pending).path(), 'utf8'))
   expect(exported).toMatchObject({
-    version: 2, warehouse: { id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
+    version: 4, warehouse: { id: 'legacy', lastFloorId: 'legacy-floor', blocks: [{
       floors: [{ id: 'legacy-floor', lengthM: 12.345, widthM: 25.8 }],
     }] },
   })

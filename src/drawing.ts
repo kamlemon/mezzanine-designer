@@ -37,7 +37,7 @@ export function drawPlan(c: CanvasRenderingContext2D, light: boolean, selected: 
     c.strokeStyle = stroke; c.lineWidth = 1; c.strokeRect(x, y, w, h)
   }
   function label(value: string, x: number, y: number, color = dim, size = 10) {
-    c.font = size + 'px "IBM Plex Mono", "Courier New", monospace'
+    c.font = size + 'px "Proxima Nova", "Inter Variable", sans-serif'
     c.fillStyle = color; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(value, x, y)
   }
   function hatch(x: number, y: number, w: number, h: number, color: string, step: number) {
@@ -209,7 +209,7 @@ export function drawRack(c: CanvasRenderingContext2D, projection: Projection, li
     points.slice(1).forEach(([x, y]) => c.lineTo(x, y))
     c.strokeStyle = color; c.lineWidth = 1; c.stroke()
   }
-  function label(value: string, x: number, y: number, color = foreground, font = '12px monospace') {
+  function label(value: string, x: number, y: number, color = foreground, font = '12px "Proxima Nova", "Inter Variable", sans-serif') {
     c.fillStyle = color; c.font = font; c.textAlign = 'center'; c.textBaseline = 'middle'
     c.fillText(value, x, y)
   }
@@ -240,7 +240,7 @@ export function drawRack(c: CanvasRenderingContext2D, projection: Projection, li
       c.fillStyle = active ? accent : light ? '#e6e1ec' : '#24222a'
       c.strokeStyle = active ? accent : light ? '#a89cb4' : '#514a5a'
       c.fill(); c.stroke()
-      label(String(level.number), badgeX + 11.5, badgeY, active ? (light ? '#fff' : '#211226') : foreground, '600 12px "Inter Variable", sans-serif')
+      label(String(level.number), badgeX + 11.5, badgeY, active ? (light ? '#fff' : '#211226') : foreground, '600 12px "Proxima Nova", "Inter Variable", sans-serif')
     }
   } else {
     for (let cell = 1; cell < rackLevels[0].cells; cell++) {
@@ -268,27 +268,4 @@ export function drawRack(c: CanvasRenderingContext2D, projection: Projection, li
   c.save(); c.translate(left - 44, 300); c.rotate(-Math.PI / 2)
   label(formatMetres(projection === 'Сверху' ? rackDimensions.depth : rackDimensions.height) + ' м', 0, 0)
   c.restore()
-}
-
-export function floorPreviewBounds(lengthM: number, widthM: number) {
-  const scale = Math.min(725 / lengthM, 390 / widthM)
-  const width = lengthM * scale
-  const height = widthM * scale
-  return { x: 462.5 - width / 2, y: 300 - height / 2, width, height, scale }
-}
-
-export function drawFloorPreview(c: CanvasRenderingContext2D, light: boolean, lengthM: number, widthM: number) {
-  const { x, y, width, height } = floorPreviewBounds(lengthM, widthM)
-  c.fillStyle = light ? '#e5ebee' : '#1c2129'
-  c.fillRect(x, y, width, height)
-  c.strokeStyle = light ? '#566375' : '#87929d'
-  c.lineWidth = 1
-  c.strokeRect(x, y, width, height)
-  c.beginPath()
-  c.moveTo(x - 5, y + height); c.lineTo(x + 5, y + height)
-  c.moveTo(x, y + height - 5); c.lineTo(x, y + height + 5)
-  c.stroke()
-  c.fillStyle = light ? '#4e5968' : '#a9b5c3'
-  c.font = '10px monospace'
-  c.fillText('0,0', x - 9, y + height + 18)
 }
