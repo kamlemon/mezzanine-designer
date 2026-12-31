@@ -2,7 +2,7 @@ import { useErrors } from './notifications'
 import { useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Building2, FolderOpen, Grid2X2, Layers3, LayoutGrid, List, Pencil, Plus, Settings2, Trash2, Upload, X } from 'lucide-react'
-import { areaM2, createFloor, defaultDimensions, findFloor, floorsOf, formatMetres, newId, parseProjectFile, projectFile, validDimension, warehouseIds } from './projects'
+import { checkProjectSize, areaM2, createFloor, defaultDimensions, findFloor, floorsOf, formatMetres, newId, parseProjectFile, projectFile, validDimension, warehouseIds } from './projects'
 import type { Floor, Warehouse, Workspace } from './projects'
 import { parseMetres, rowWithin } from './geometry'
 import type { WorkspaceChange } from './project-storage'
@@ -165,7 +165,10 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
   }
 
   function exportProject(warehouse: Warehouse) {
-    const url = URL.createObjectURL(new Blob([projectFile(warehouse)], { type: 'application/json' }))
+    let contents: string
+    try { contents = projectFile(warehouse) }
+    catch (error) { setError(error instanceof Error ? error.message : 'Ошибка экспорта.'); return }
+    const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }))
     const link = document.createElement('a')
     link.href = url; link.download = warehouse.code + '.json'; link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
@@ -173,7 +176,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
 
   function importProject(file: File) {
     void run(async () => {
-      if (file.size > 10 * 1024 * 1024) throw new Error('Размер файла превышает 10 МБ.')
+      checkProjectSize(file.size)
       const warehouse = parseProjectFile(await file.text())
       await change(data => {
         if (data.warehouses.some(item => item.code.toUpperCase() === warehouse.code.toUpperCase())) throw new Error('Проект с таким кодом склада уже существует. Импорт ничего не изменил.')

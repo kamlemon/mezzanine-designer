@@ -1,3 +1,4 @@
+import { validateWarehouse } from './project-validation'
 import { createPortal } from 'react-dom'
 import { Library } from './library'
 import type { useErrors } from './notifications'
@@ -180,6 +181,7 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
         match.floor.layout.rows = after
         if (draftName) match.floor.name = draftName
         match.warehouse.updatedAt = new Date().toISOString()
+        validateWarehouse(match.warehouse)
         return data
       })
       return true
@@ -228,11 +230,11 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
       setZone(undefined)
     } else if (streetDraft) {
       const rectangle = patch.lengthM && patch.depthM ? {
-        angle: String(patch.angle), depth: formatMetres(patch.depthM, false),
-        width: formatMetres(patch.lengthM / Math.max(1, Number(streetDraft.count)), false),
+        rectangleM: patch.lengthM, angle: String(patch.angle), depth: formatMetres(patch.depthM, false),
+        width: formatMetres(Math.ceil(Math.round(patch.lengthM * 1000) / Math.max(1, Number(streetDraft.count))) / 1000, false),
       } : {}
       setStreetDraft(current => current && {
-        ...current, neighbour: '', angle: streetPreview?.[0]?.angle === 90 ? '90' : streetPreview ? '0' : current.angle,
+        ...current, neighbour: '', angle: String(streetPreview?.[0]?.angle ?? current.angle),
         ...rectangle, wall: undefined, x: patch.xM === undefined ? current.x : formatMetres(patch.xM, false),
         y: patch.yM === undefined ? current.y : formatMetres(patch.yM, false),
       })

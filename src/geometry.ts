@@ -6,7 +6,8 @@ export type StreetSide = { mode?: StreetMode; id: string; name: string; side: 'l
 export type RackRow = { zoneIcon?: string; id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide; parity?: 'odd' | 'even'; reverse?: true }
 
 export const maxSectionsPerRow = 5000
-export const roundM = (value: number) => Math.round(value * 1000) / 1000
+export const mm = (value: number) => Math.round(value * 1000)
+export const roundM = (value: number) => mm(value) / 1000
 export const isMillimetre = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && roundM(value) === value
 export const validDimension = (value: unknown): value is number =>
@@ -21,7 +22,7 @@ export function parseMetres(value: FormDataEntryValue | null) {
 }
 
 export function rowLength(row: RackRow) {
-  return roundM(row.sections.reduce((sum, section) => sum + section.lengthM, 0))
+  return row.sections.reduce((sum, section) => sum + mm(section.lengthM), 0) / 1000
 }
 
 export function distributeSections(lengthM: number, count: number, existing: Section[], newId: () => string): Section[] {
@@ -39,6 +40,8 @@ export function distributeSections(lengthM: number, count: number, existing: Sec
 }
 
 export function rowPoint(row: Pick<RackRow, 'xM' | 'yM' | 'angle'>, along: number, across: number): PointM {
+  if (row.angle === 0) return { x: row.xM + along, y: row.yM + across }
+  if (row.angle === 90) return { x: row.xM - across, y: row.yM + along }
   const angle = row.angle * Math.PI / 180
   return { x: row.xM + along * Math.cos(angle) - across * Math.sin(angle), y: row.yM + along * Math.sin(angle) + across * Math.cos(angle) }
 }
@@ -99,7 +102,7 @@ export function rectanglesOverlap(a: PointM[], b: PointM[]) {
   })
 }
 
-export function rowConflicts(rows: RackRow[]) {
+export function rowConflicts(rows: RackRow[], firstOnly = false) {
   const conflicts = new Set<string>()
   const entries = rows.flatMap(row => {
     const spans: { from: number; to: number; depth: number }[] = []
@@ -125,7 +128,10 @@ export function rowConflicts(rows: RackRow[]) {
       const b = entries[j]
       if (b.bounds.minX >= a.bounds.maxX) break
       if (a.row.id === b.row.id || !boundsOverlap(a.bounds, b.bounds)) continue
-      if (rectanglesOverlap(a.corners, b.corners)) { conflicts.add(a.row.id); conflicts.add(b.row.id) }
+      if (rectanglesOverlap(a.corners, b.corners)) {
+        conflicts.add(a.row.id); conflicts.add(b.row.id)
+        if (firstOnly) return conflicts
+      }
     }
   }
   return conflicts
@@ -191,6 +197,10 @@ export function rectangleFromCorners(start: PointM, end: PointM): RowRectangle |
   return { xM: roundM(Math.min(start.x, end.x)), yM: bottom, lengthM: width, depthM: height, angle: 0 }
 }
 
+export function streetLimit(mode: StreetMode) {
+  return mode === 'even' ? 499 : mode === 'odd' ? 500 : 999
+}
+
 export function sectionNumber(row: RackRow, index: number) {
   const ordered = row.reverse ? row.sections.length - 1 - index : index
   if (row.street?.mode === "continuous") return ordered + 1
@@ -215,41 +225,47 @@ export function groupStreets(rows: RackRow[]) {
 }
 
 // Assign the extra millimetre to the right so both faces stay on the grid.
-function leftGap(gapM: number) {
-  return Math.floor(Math.round(gapM * 1000) / 2) / 1000
+function leftGapMm(gapM: number) {
+  return Math.floor(mm(gapM) / 2)
+}
+
+function offsetPoint(row: Pick<RackRow, 'angle' | 'xM' | 'yM'>, offsetMm: number) {
+  if (row.angle === 90) return { x: (mm(row.xM) - offsetMm) / 1000, y: row.yM }
+  if (row.angle === 0) return { x: row.xM, y: (mm(row.yM) + offsetMm) / 1000 }
+  return rowPoint(row, 0, offsetMm / 1000)
 }
 
 export function streetAxis(rows: RackRow[]) {
   const row = rows.find(row => row.street?.side === 'left')
   if (!row?.street) return undefined
   const single = rows.length === 1
-  const offset = single ? 0 : -leftGap(row.street.gapM)
+  const left = single ? 0 : leftGapMm(row.street.gapM)
+  const start = single ? { x: row.xM, y: row.yM } : offsetPoint(row, -left)
   return {
-    start: rowPoint(row, 0, offset),
-    end: rowPoint(row, Math.max(...rows.map(rowLength)), offset),
+    start,
+    end: rowPoint(row, Math.max(...rows.map(rowLength)), -left / 1000),
     angle: row.angle,
-    halfWidth: row.street.gapM / 2 + maxDepth(row),
-    leftExtent: -offset + maxDepth(row),
-    rightExtent: single ? 0 : row.street.gapM + offset + maxDepth(rows.find(item => item !== row)!),
+    leftExtent: (left + mm(maxDepth(row))) / 1000,
+    rightExtent: single ? 0 : (mm(row.street.gapM) - left + mm(maxDepth(rows.find(item => item !== row)!))) / 1000,
   }
 }
 
 export function createStreet(input: {
   id: string; name: string; xM: number; yM: number; angle: number
-  mode?: StreetMode; count: number; unitM: number; depthM: number; evenDepthM?: number; gapM: number; betweenM: number; oddOnLeft: boolean; reverse?: boolean
+  mode?: StreetMode; rectangleM?: number; count: number; unitM: number; depthM: number; evenDepthM?: number; gapM: number; betweenM: number; oddOnLeft: boolean; reverse?: boolean
 }, newId: () => string): RackRow[] {
   if (input.mode && input.mode !== 'both') {
     const { id, name, xM, yM, angle, depthM, mode } = input
     return [{ id: newId(), name, xM, yM, angle, depthM, ...(input.reverse ? { reverse: true as const } : {}),
-      sections: Array.from({ length: input.count }, () => ({ id: newId(), lengthM: input.unitM })),
+      sections: distributeSections(input.rectangleM ?? mm(input.unitM) * input.count / 1000, input.count, [], newId),
       street: { id, name, mode, side: 'left', odd: mode === 'odd', gapM: 0, betweenM: 0 } }]
   }
   return (['left', 'right'] as const).map(side => {
     const odd = (side === 'left') === input.oddOnLeft
     const count = odd ? Math.ceil(input.count / 2) : Math.floor(input.count / 2)
     const depthM = odd ? input.depthM : input.evenDepthM ?? input.depthM
-    const offset = leftGap(input.gapM) - (side === 'left' ? 0 : input.gapM + depthM)
-    const { x, y } = rowPoint(input, 0, offset)
+    const offset = leftGapMm(input.gapM) - (side === 'left' ? 0 : mm(input.gapM) + mm(depthM))
+    const { x, y } = offsetPoint(input, offset)
     const name = input.name
     return {
       id: newId(), ...(input.reverse ? { reverse: true as const } : {}), name: name.slice(0, 94) + (odd ? ' · Н' : ' · Ч'),
