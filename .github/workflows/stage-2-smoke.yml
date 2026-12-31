@@ -1,0 +1,33 @@
+name: Stage 2 live Pages smoke
+on:
+  push:
+    branches: [qa/stage-2-pages-smoke]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Confirm production inputs are unchanged
+        run: |
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/stage-2-smoke.yml' ':!scripts/stage-2-smoke.mjs'
+          git rev-parse HEAD^
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Compare live HTML, JS, CSS and recovery and exercise the deployed editor in Chromium
+        run: node scripts/stage-2-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage-2-live-smoke
+          path: evidence/
