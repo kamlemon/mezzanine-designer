@@ -650,6 +650,8 @@ test('edits separate rack depths and restores them from IndexedDB and JSON v4', 
   await savePlan(page)
   const exported = await projectFileFromUI(page)
   const { parseProjectFile } = await import('../src/projects')
-  const rows = parseProjectFile(JSON.stringify(exported)).blocks[0].floors[0].layout.rows
+  const layout = parseProjectFile(JSON.stringify(exported)).blocks[0].floors[0].layout
+  if (layout.kind !== 'geometry') throw Error('Ожидался пользовательский план')
+  const rows = layout.rows
   expect(rows.map(row => [row.street?.odd, row.depthM])).toEqual([[false, 1.307], [true, .805]])
 })

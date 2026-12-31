@@ -8,7 +8,7 @@ import { parseProjectFile } from '../src/projects'
 
 test('B09 stage 1 release → migrate → rollback → same-origin recovery and export',async({page},info)=>{
   test.setTimeout(90000)
-  // Compile the actual published commit. Its package-lock is identical to stage 2.
+  // Compile the actual published commit. It uses the same Vite and application dependency versions.
   const prod='54df692b7913a28bf871822fd1be0b6e7feeaa6a'
   const root=info.outputDir
   mkdirSync(root,{recursive:true})
