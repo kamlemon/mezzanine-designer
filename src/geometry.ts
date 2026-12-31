@@ -277,7 +277,24 @@ export function createStreet(input: {
 }
 
 // Give pre-street imports stable numeric identities without changing their geometry.
-export function asStreets(rows: RackRow[]) {
+export function asStreets(rows: RackRow[], reserved = new Set<string>()) {
+  if (rows.every(row => row.street || row.zoneIcon)) return rows
+  const ids = new Set(reserved)
+  for (const row of rows) {
+    ids.add(row.id)
+    if (row.street) ids.add(row.street.id)
+    for (const section of row.sections) ids.add(section.id)
+  }
+  function legacyId(id: string) {
+    const stem = ('legacy-' + id).slice(0, 96)
+    let candidate = stem
+    for (let i = 1; ids.has(candidate); i++) {
+      const suffix = '-' + i
+      candidate = stem.slice(0, 96 - suffix.length) + suffix
+    }
+    ids.add(candidate)
+    return candidate
+  }
   const used = new Set(rows.map(row => row.street && streetNumber(row.street.name)))
   let next = 1
   return rows.map((row): RackRow => {
@@ -289,7 +306,7 @@ export function asStreets(rows: RackRow[]) {
     }
     used.add(number)
     const name = 'Улица ' + number
-    return { ...row, name, street: { id: 'legacy-' + row.id, name, side: 'left', mode: row.parity ?? 'continuous',
+    return { ...row, name, street: { id: legacyId(row.id), name, side: 'left', mode: row.parity ?? 'continuous',
       odd: row.parity === 'odd', gapM: 0, betweenM: 0 } }
   })
 }

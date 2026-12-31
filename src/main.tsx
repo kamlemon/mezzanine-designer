@@ -126,7 +126,7 @@ function App({ initial }: { initial: Workspace }) {
   const [draftFloor, setDraftFloor] = useState<{ id: string; name: string }>()
   const geometryDirty = useRef(false)
   const reportDirty = useCallback((dirty: boolean) => { geometryDirty.current = dirty }, [])
-  const clearDraftName = useCallback(() => setDraftFloor(undefined), [])
+  const clearDraftName = useCallback(() => { setDraftFloor(undefined); setRename(undefined) }, [])
   const { report: setStorageError, deck } = useErrors()
   const [selected, setSelected] = useState('R-04')
   const [shelf, setShelf] = useState('Каркас')
@@ -229,7 +229,7 @@ function App({ initial }: { initial: Workspace }) {
         geometryDirty.current = false
         setDraftFloor(undefined)
       }
-      setViewingGeometry(true); setRoute(routeFromHash()); fit(); setTool('select')
+      setRename(undefined); setViewingGeometry(true); setRoute(routeFromHash()); fit(); setTool('select')
     }
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)

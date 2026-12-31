@@ -2,7 +2,7 @@ name: Test and deploy to GitHub Pages
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, stage-2/geometry-editor]
   push:
     branches: [main]
   workflow_dispatch:

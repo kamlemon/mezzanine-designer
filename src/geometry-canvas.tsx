@@ -1,5 +1,5 @@
 import { zoneIcons } from './zone-icons'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
 import { boundsOf, hitRow, placement, rectangleFromCorners, rectanglesOverlap, roundM, rowConflicts, rowCorners, streetAxis } from './geometry'
 import type { Bounds, Guide, PointM, RackRow, RowRectangle } from './geometry'
@@ -16,6 +16,7 @@ type Props = {
   setCamera?: (camera: Camera) => void; tool: GeometryTool; snap: boolean
   selected: ReadonlySet<string>; sectionIds?: ReadonlySet<string>; conflicts: ReadonlySet<string>
   select?: (ids: string[], sectionId?: string, toggleSection?: boolean) => void
+  partialDrag?: () => void
   move?: (rows: RackRow[]) => void; clone?: (rows: RackRow[]) => void
   editing?: boolean; preview?: RackRow; streetPreview?: RackRow[]; updateDraft?: (patch: Partial<RowRectangle>, done: boolean) => void
   miniature?: boolean
@@ -25,10 +26,10 @@ type Gesture = { start: PointM } & (
   | { kind: 'box'; additive: boolean }
   | { kind: 'rectangle'; origin: PointM }
   | { kind: 'draft-move'; initial: RackRow; streetOrigin?: PointM; streetRows?: RackRow[] }
-  | { kind: 'move'; rows: RackRow[]; hit: RackRow; section: string; alreadySelected: boolean; modifier?: boolean; clone?: boolean }
+  | { kind: 'move'; rows: RackRow[]; hit: RackRow; section: string; alreadySelected: boolean; modifier?: boolean; clone?: boolean; partial?: boolean; blocked?: boolean }
 )
 
-export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera, tool, snap, selected, sectionIds, conflicts, select, move, clone, editing, preview, streetPreview, updateDraft, miniature = false }: Props) {
+export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera, tool, snap, selected, sectionIds, conflicts, select, partialDrag, move, clone, editing, preview, streetPreview, updateDraft, miniature = false }: Props) {
   const symbols = useRef<HTMLDivElement>(null)
   const icons = useRef(new Map<string, HTMLImageElement>())
   const [revision, redraw] = useState(0)
@@ -82,23 +83,31 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   }, [setCamera, size, camera])
   useEffect(() => { setMeasure([]); clearGesture() }, [tool, floor.id, editing])
 
-  useEffect(() => {
-    if (!size.width || !size.height) return
-    const canvas = ref.current!
-    const dpr = devicePixelRatio || 1
-    canvas.width = Math.round(size.width * dpr)
-    canvas.height = Math.round(size.height * dpr)
-    const context = canvas.getContext('2d')!
-    context.scale(dpr, dpr)
+  const drawnConflicts = useMemo(() => {
+    if (!draft && !preview && !streetPreview) return conflicts
     const moved = new Map(draft?.map(row => [row.id, row]))
     if (preview) moved.set(preview.id, preview)
     const streetPreviewIds = new Set(streetPreview?.map(row => row.street?.id))
     const candidates = rows.filter(row => !streetPreviewIds.has(row.street?.id)).map(row => moved.get(row.id) ?? row)
     if (preview && !rows.some(row => row.id === preview.id)) candidates.push(preview)
     if (streetPreview) candidates.push(...streetPreview)
-    const drawnConflicts = draft || preview || streetPreview ? rowConflicts(candidates) : conflicts
+    return rowConflicts(candidates)
+  }, [conflicts, draft, rows, preview, streetPreview])
+
+  useEffect(() => {
+    if (!size.width || !size.height) return
+    const canvas = ref.current!
+    const dpr = devicePixelRatio || 1
+    const width = Math.round(size.width * dpr), height = Math.round(size.height * dpr)
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
+    const context = canvas.getContext('2d')!
+    context.clearRect(0, 0, width, height)
+    context.save()
+    context.scale(dpr, dpr)
     paintGeometry(context, { icons: icons.current, floor, view, viewport: size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts: drawnConflicts, marquee: box, measure, miniature })
-  }, [revision, floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, conflicts, box, measure, miniature, rows])
+    context.restore()
+  }, [revision, floor, view.x, view.y, view.ppm, size, light, visible, selected, sectionIds, draft, preview, streetPreview, guides, drawnConflicts, box, measure, miniature, rows])
 
   function clearGesture() {
     gesture.current = undefined
@@ -158,18 +167,19 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       if (!match) { select?.([]); return }
       const alreadySelected = selected.has(match.row.id)
       const modifier = event.metaKey || event.ctrlKey
+      const pairedIds = new Set(rows.filter(row => match.row.street && row.street?.id === match.row.street.id).map(row => row.id))
       if (event.shiftKey && !modifier) {
-        select?.(alreadySelected ? [...selected].filter(id => id !== match.row.id) : [...selected, match.row.id])
+        const ids = pairedIds.size ? pairedIds : new Set([match.row.id])
+        select?.(alreadySelected ? [...selected].filter(id => !ids.has(id)) : [...selected, ...ids])
         return
       }
-      const pairedIds = new Set(rows.filter(row => match.row.street && row.street?.id === match.row.street.id).map(row => row.id))
       const group = rows.filter(row => row.id === match.row.id || pairedIds.has(row.id) || alreadySelected && selected.has(row.id))
       if (alreadySelected) {
         const streetIds = new Set(group.flatMap(row => row.street ? [row.street.id] : []))
         for (const row of rows) if (row.street && streetIds.has(row.street.id) && !group.includes(row)) group.push(row)
       }
       const copy = Boolean(modifier && match.row.street && pairedIds.size > 0 && [...pairedIds].every(id => selected.has(id)) && !sectionIds?.size)
-      gesture.current = { kind: 'move', start, rows: copy ? group.filter(row => pairedIds.has(row.id)) : group, hit: match.row, section: match.section, alreadySelected, modifier, clone: copy }
+      gesture.current = { kind: 'move', start, partial: !!sectionIds?.size && !!match.row.street, rows: copy ? group.filter(row => pairedIds.has(row.id)) : group, hit: match.row, section: match.section, alreadySelected, modifier, clone: copy }
       if (!alreadySelected && !modifier) select?.([match.row.id], match.section)
     }
     if (gesture.current) {
@@ -205,6 +215,11 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       updateDraft?.({ xM: aligned.row.xM, yM: aligned.row.yM }, false)
       setGuides(aligned.guides)
     } else if ((!current.modifier || current.clone) && (transient.current || Math.hypot(dx, dy) >= 3)) {
+      if (current.partial) {
+        if (!current.blocked) partialDrag?.()
+        current.blocked = true
+        return
+      }
       const ids = new Set(current.rows.map(row => row.id))
       const others = rows.filter(row => !ids.has(row.id))
       const moved = { ...current.hit, xM: current.hit.xM + dx / ppm, yM: current.hit.yM - dy / ppm }
@@ -225,7 +240,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
       const rectangle = rectangleFromCorners(current.origin, toMetres(view, end))
       if (rectangle && Math.hypot(end.x - current.start.x, end.y - current.start.y) >= 3) updateDraft?.(rectangle, true)
     }
-    if (current.kind === 'move') {
+    if (current.kind === 'move' && !current.blocked) {
       if (transient.current) (current.clone ? clone : move)?.(transient.current)
       else select?.([current.hit.id], current.section, current.modifier)
     }
@@ -247,7 +262,7 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
     className={'drawing ' + (grid ? 'grid ' : '') + (light ? 'light ' : '') + (miniature ? 'miniature' : tool)}
     onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={clearGesture} onLostPointerCapture={clearGesture}
   />
-    {!miniature && !editing && visible[1] && !draft && streetLabels(rows, view, floor, size).map(label =>
+    {!miniature && !editing && visible[1] && !draft && streetLabels(rows, view, floor, size, true).map(label =>
       label.x > 0 && label.x < size.width && label.y > 0 && label.y < size.height &&
       <button key={label.id} type="button" className="street-map-target"
         aria-label={'Улица ' + label.label + (label.side === 'bottom' ? ' · нижняя подпись' : ' · правая подпись')}

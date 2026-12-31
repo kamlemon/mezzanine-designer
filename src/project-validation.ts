@@ -3,8 +3,8 @@ import { asStreets, groupStreets, isMillimetre, rowPoint, maxSectionsPerRow, row
 import type { RackRow } from './geometry'
 import type { Floor, Warehouse, Workspace } from './projects'
 
-export function migrateLegacyRows(rows: RackRow[]) {
-  return asStreets(rows)
+export function migrateLegacyRows(rows: RackRow[], reserved?: Set<string>) {
+  return asStreets(rows, reserved)
 }
 
 const asRecord = (value: unknown): Record<string, unknown> => {
@@ -58,6 +58,19 @@ export function validateWarehouse(value: unknown, version: 1 | 2 | 3 | 4 = 4): W
 
 function decodeWarehouse(value: unknown, version: 1 | 2 | 3 | 4, at: (field: string) => void): Warehouse {
   const source = asRecord(value)
+  // Reserve even ids in later floors before synthesizing legacy street ids.
+  const legacyIds = new Set<string>()
+  if (version === 3) {
+    const pending: unknown[] = [source]
+    while (pending.length) {
+      const item = pending.pop()
+      if (!item || typeof item !== 'object') continue
+      for (const [k,v] of Object.entries(item)) {
+        if (k === 'id' && typeof v === 'string') legacyIds.add(v.trim())
+        else if (v && typeof v === 'object') pending.push(v)
+      }
+    }
+  }
   const ids = new Set<string>()
   function id(value: unknown) {
     const text = asText(value, 96)
@@ -158,13 +171,14 @@ function decodeWarehouse(value: unknown, version: 1 | 2 | 3 | 4, at: (field: str
         return result
       })
       if (kind !== 'geometry' && layout.rows !== undefined) throw Error('Недопустимые ряды для этого типа планировки.')
-      const rows = version === 3 ? migrateLegacyRows(raw) : raw
+      const rows = version === 3 ? migrateLegacyRows(raw, legacyIds) : raw
       const numbers = new Set<number>()
       for (const [streetId, pair] of groupStreets(rows)) {
         const [a, b] = pair
         const path = paths.get(a.id)!
         at(path + '.street.id')
         id(streetId)
+        if (version === 3) legacyIds.add(streetId)
         const street = a.street!
         at(path + '.street.name')
         const number = streetNumber(street.name)

@@ -355,3 +355,11 @@ select option { background:#22222b; color:#f7efff; }
 
 .street-depth-toggle { display:flex; align-items:center; gap:7px; color:#ded6ef; font-size:12px; cursor:pointer; }
 .street-depth-toggle input { width:15px; height:15px; flex:none; margin:0; padding:0; accent-color:#a44cda; cursor:pointer; }
+
+.floor-workspace { container-type: size; }
+.floor-workspace .drawing-heading { max-width: calc(100% - 480px); }
+.floor-workspace .drawing-heading .eyebrow { max-width: 100%; }
+.floor-workspace .geometry-toast { top: 65px; bottom: auto; right: 17px; left: auto; transform: none; max-width: 52%; font-size: 11px; padding: 6px 10px; pointer-events: none; }
+@container (min-height: 480px) {
+  .floor-workspace .drawing { clip-path: inset(89px 0 74px); }
+}
