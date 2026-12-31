@@ -153,6 +153,11 @@ function App({ initial }: { initial: Workspace }) {
   const editingGeometry = screen === 'plan' && floor?.layout.kind === 'geometry'
   const selectedRow = isDemo ? rows.find(row => row.id === selected) : undefined
 
+  async function refresh() {
+    const current = await readWorkspace()
+    setWorkspace(current)
+    return current
+  }
   async function change(update: WorkspaceChange) {
     await updateWorkspace(update)
     const current = await readWorkspace()
@@ -269,7 +274,7 @@ function App({ initial }: { initial: Workspace }) {
         <div className="top-actions"><span className="demo"><i/> {isDemo || rack ? 'Демо-проект' : 'Локальный проект'}</span><button className="outline" onClick={exportDrawing}><ArrowDownToLine size={15}/> Экспорт <span>PNG</span></button></div></>}
     </header>
     {deck}
-    {screen === 'projects' ? <ProjectCatalog workspace={workspace} managedId={route.screen === 'projects' ? route.id : undefined}
+    {screen === 'projects' ? <ProjectCatalog refresh={refresh} workspace={workspace} managedId={route.screen === 'projects' ? route.id : undefined}
       manage={id => navigate('projects', id)} openFloor={openFloor} change={change}
       preview={previewFloor => previewFloor.layout.kind === 'geometry'
         ? <GeometryCanvas floor={previewFloor} light={false} grid visible={allLayers} camera={initialCamera} tool="select" snap={false}
@@ -324,7 +329,7 @@ function App({ initial }: { initial: Workspace }) {
           }}/>
         </aside>}
         {editingGeometry && floor && active ? <GeometryEditor report={setStorageError} libraryHost={libraryHost} library={workspace.library} key={floor.id} floor={floor} blockName={active.block.name}
-          showInspector={right} light={light} grid={grid} visible={visible} change={change}
+          showInspector={right} light={light} grid={grid} visible={visible} change={change} refresh={refresh}
           viewing={viewingGeometry} setViewing={setViewingGeometry} draftName={draftFloor?.id === floor.id ? draftFloor.name : undefined}
           clearDraftName={clearDraftName} onDirtyChange={reportDirty}
           toggleLight={() => setLight(!light)} toggleGrid={() => setGrid(!grid)}

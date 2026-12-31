@@ -1,3 +1,6 @@
+import { Conflict } from './conflict'
+import { checkVersion, ConcurrentEdit, touch } from './concurrency'
+import { validateWarehouse } from './project-validation'
 import { useErrors } from './notifications'
 import { useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
@@ -10,6 +13,7 @@ import type { WorkspaceChange } from './project-storage'
 type Edit = { kind: 'warehouse' | 'block' | 'floor'; warehouseId?: string; blockId?: string; floorId?: string }
 type Removal = { warehouseId: string; blockId?: string; floorId?: string; label: string; contents: string }
 type Props = {
+  refresh: () => Promise<Workspace>
   workspace: Workspace
   managedId?: string
   manage: (id?: string) => void
@@ -40,8 +44,12 @@ function requireFloor(block: ReturnType<typeof requireBlock>, id: string) {
   return floor
 }
 
-export function ProjectCatalog({ workspace, managedId, manage, openFloor, change, preview }: Props) {
+export function ProjectCatalog({ refresh, workspace, managedId, manage, openFloor, change, preview }: Props) {
   const [catalog, setCatalog] = useState(true)
+  const [snapshot, setSnapshot] = useState(workspace)
+  const [conflict, setConflict] = useState<ConcurrentEdit>()
+  const form = useRef<HTMLFormElement>(null)
+  const replay = useRef<ConcurrentEdit | undefined>(undefined)
   const [edit, setEdit] = useState<Edit>()
   const [removal, setRemoval] = useState<Removal>()
   const [busy, setBusy] = useState(false)
@@ -57,7 +65,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
   const [notice, setNotice] = useState('')
   const picker = useRef<HTMLInputElement>(null)
   const managed = workspace.warehouses.find(item => item.id === managedId)
-  const currentWarehouse = workspace.warehouses.find(item => item.id === edit?.warehouseId)
+  const currentWarehouse = snapshot.warehouses.find(item => item.id === edit?.warehouseId)
   const currentBlock = currentWarehouse?.blocks.find(item => item.id === edit?.blockId)
   const currentFloor = currentBlock?.floors.find(item => item.id === edit?.floorId)
   const existing = edit?.kind === 'warehouse' ? currentWarehouse : edit?.kind === 'block' ? currentBlock : currentFloor
@@ -66,11 +74,11 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
   const editTitle = editing ? 'Редактировать ' + subject : 'Новый ' + subject
 
   function start(next: Edit) {
-    setError(''); setNotice(''); setEdit(next)
+    setError(''); setNotice(''); setSnapshot(workspace); setEdit(next)
   }
 
   function confirm(next: Removal) {
-    setError(''); setNotice(''); setRemoval(next)
+    setError(''); setNotice(''); setSnapshot(workspace); setRemoval(next)
   }
 
   function go(id?: string) {
@@ -81,7 +89,10 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
     if (busy) return
     setBusy(true); setNotice('')
     try { await action(); setError('') }
-    catch (failure) { setError(failure instanceof Error ? failure.message : 'Операцию выполнить не удалось.') }
+    catch (failure) {
+      if (failure instanceof ConcurrentEdit && edit) setConflict(failure)
+      else setError(failure instanceof Error ? failure.message : 'Операцию выполнить не удалось.')
+    }
     finally { setBusy(false) }
   }
 
@@ -96,6 +107,9 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
     const widthM = parseMetres(values.get('width'))
     const dimensions = { lengthM, widthM }
     const kind = edit.kind
+    const expected = replay.current?.latest ?? existing
+    replay.current = undefined
+    setConflict(undefined)
 
     void run(async () => {
       if (!name || name.length > 100) throw new Error('Введите название от 1 до 100 символов.')
@@ -107,10 +121,30 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
       const updatedAt = new Date().toISOString()
       const newWarehouseId = kind === 'warehouse' && !edit.warehouseId ? newId() : undefined
       await change(data => {
+        if (expected) {
+          const w = inside(data,edit.warehouseId)
+          const b = edit.blockId ? requireBlock(w,edit.blockId) : undefined
+          const latest = edit.floorId ? requireFloor(b!,edit.floorId) : b ?? w
+          checkVersion(expected, latest)
+          if (existing && expected !== existing) {
+            const clash = (a: unknown, mine: unknown, theirs: unknown) => a !== mine && a !== theirs && mine !== theirs
+            if (clash(existing.name, name, latest.name) ||
+              ('code' in latest && clash(currentWarehouse?.code,code,latest.code)) ||
+              ('lengthM' in latest && (clash(currentFloor?.lengthM,lengthM,latest.lengthM) || clash(currentFloor?.widthM,widthM,latest.widthM)))) {
+              throw Error('Одно поле изменено с обеих сторон. Закройте форму и проверьте актуальные значения.')
+            }
+          }
+        }
         if (kind === 'warehouse') {
-          if (data.warehouses.some(item => item.id !== edit.warehouseId && item.code.toUpperCase() === code)) throw new Error('Склад с таким кодом уже существует.')
+          const target = newWarehouseId ? undefined : inside(data,edit.warehouseId)
+          const nextCode = target && currentWarehouse?.code === code ? target.code : code
+          if (data.warehouses.some(item => item.id !== edit.warehouseId && item.code.toUpperCase() === nextCode)) throw new Error('Склад с таким кодом уже существует.')
           if (newWarehouseId) data.warehouses.push({ id: newWarehouseId, code, name, updatedAt, blocks: [] })
-          else Object.assign(inside(data, edit.warehouseId), { code, name, updatedAt })
+          else if (target) {
+            if (name !== currentWarehouse?.name) target.name = name
+            target.code = nextCode
+            touch(target)
+          }
           return data
         }
         const warehouse = inside(data, edit.warehouseId)
@@ -119,20 +153,28 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
           warehouse.blocks.push({ id: newId(), name, floors })
         } else {
           const block = requireBlock(warehouse, edit.blockId)
-          if (kind === 'block') block.name = name
+          if (kind === 'block') {
+            if (name !== currentBlock?.name) block.name = name
+          }
           else if (!edit.floorId) block.floors.push(createFloor(name, dimensions))
           else {
             const floor = requireFloor(block, edit.floorId)
-            floor.name = name
+            if (name !== currentFloor?.name) floor.name = name
+            const resized = {
+              lengthM: lengthM === currentFloor?.lengthM ? floor.lengthM : lengthM,
+              widthM: widthM === currentFloor?.widthM ? floor.widthM : widthM,
+            }
             if (floor.layout.kind === 'geometry') {
-              if (floor.layout.rows.some(row => !rowWithin(row, lengthM, widthM))) {
+              if (floor.layout.rows.some(row => !rowWithin(row, resized.lengthM, resized.widthM))) {
                 throw new Error('Новые размеры этажа оставляют объекты за его границами.')
               }
-              Object.assign(floor, dimensions)
+              Object.assign(floor, resized)
             }
           }
         }
-        warehouse.updatedAt = updatedAt
+        const block = warehouse.blocks.find(item => item.id === edit.blockId)
+        touch(warehouse, block, block?.floors.find(item => item.id === edit.floorId))
+        validateWarehouse(warehouse)
         return data
       })
       setEdit(undefined)
@@ -145,6 +187,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
     await run(async () => {
       await change(data => {
         const warehouse = inside(data, removal.warehouseId)
+        checkVersion(inside(snapshot, removal.warehouseId), warehouse)
         if (!removal.blockId) data.warehouses = data.warehouses.filter(item => item.id !== warehouse.id)
         else {
           const block = requireBlock(warehouse, removal.blockId)
@@ -153,7 +196,7 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
             block.floors = block.floors.filter(item => item.id !== removal.floorId)
           } else warehouse.blocks = warehouse.blocks.filter(item => item.id !== block.id)
           if (warehouse.lastFloorId && !floorsOf(warehouse).some(item => item.id === warehouse.lastFloorId)) delete warehouse.lastFloorId
-          warehouse.updatedAt = new Date().toISOString()
+          touch(warehouse, block)
         }
         if (data.activeFloorId && !findFloor(data.warehouses, data.activeFloorId)) delete data.activeFloorId
         return data
@@ -255,7 +298,10 @@ export function ProjectCatalog({ workspace, managedId, manage, openFloor, change
     {!edit && !removal && deck}
     {notice && <p className="project-message" role="status">{notice}</p>}
     {edit && <Modal title={editTitle} busy={busy} close={() => { setEdit(undefined); setError('') }}>
-      <form className="project-form" noValidate onSubmit={submit}>
+      {conflict && <Conflict busy={busy} cancel={() => setConflict(undefined)}
+        refresh={() => void run(async () => { await refresh(); setConflict(undefined); setEdit(undefined) })}
+        replay={() => { replay.current = conflict; form.current?.requestSubmit() }}/>}
+      <form ref={form} className="project-form" noValidate onSubmit={submit}>
         <label>Название {edit.kind === 'warehouse' ? 'склада' : edit.kind === 'block' ? 'блока' : 'этажа'}<input name="name" required maxLength={100} defaultValue={existing?.name} autoFocus/></label>
         {edit.kind === 'warehouse' && <label>Код склада<input name="code" required maxLength={32} placeholder="WH-01" defaultValue={currentWarehouse?.code}/></label>}
         {edit.kind === 'block' && !editing && <label>Количество этажей<input name="count" type="number" min="0" max="100" step="1" defaultValue="1" required/></label>}

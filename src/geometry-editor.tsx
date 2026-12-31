@@ -1,3 +1,5 @@
+import { Conflict } from './conflict'
+import { checkVersion, ConcurrentEdit, replayRows, touch } from './concurrency'
 import { validateWarehouse } from './project-validation'
 import { createPortal } from 'react-dom'
 import { Library } from './library'
@@ -38,6 +40,7 @@ type EditorProps = {
   report: ReturnType<typeof useErrors>['report']; libraryHost: HTMLDivElement | null; library: Workspace['library']
   floor: Floor; blockName: string; showInspector: boolean; light: boolean; grid: boolean; visible: boolean[]
   toggleLight: () => void; toggleGrid: () => void; showRows: () => void; showInspectorPanel: () => void
+  refresh: () => Promise<Workspace>
   change: (update: WorkspaceChange) => Promise<Workspace>
   draftName?: string; clearDraftName: () => void; onDirtyChange: (dirty: boolean) => void
   exported: boolean; viewing: boolean; setViewing: (viewing: boolean) => void
@@ -50,13 +53,15 @@ function equalRows(left: RackRow[], right: RackRow[]) {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
-export function GeometryEditor({ report, libraryHost, library, floor, blockName, showInspector, light, grid, visible, toggleLight, toggleGrid, showRows, showInspectorPanel, change, draftName, clearDraftName, onDirtyChange, exported, viewing, setViewing }: EditorProps) {
+export function GeometryEditor({ refresh, report, libraryHost, library, floor: incoming, blockName, showInspector, light, grid, visible, toggleLight, toggleGrid, showRows, showInspectorPanel, change, draftName, clearDraftName, onDirtyChange, exported, viewing, setViewing }: EditorProps) {
+  const [snapshot, setSnapshot] = useState(incoming)
+  const floor = viewing ? incoming : snapshot
   const storedRows = useMemo(() => floor.layout.kind === 'geometry' ? asStreets(floor.layout.rows) : [], [floor.layout])
-  const baseline = useRef({ rows: storedRows, name: floor.name, lengthM: floor.lengthM, widthM: floor.widthM })
+  const [conflict, setConflict] = useState<{ latest: Floor; reason?: string }>()
   const [working, setWorking] = useState<RackRow[]>()
   const rows = working ?? storedRows
   const workingFloor: Floor = floor.layout.kind === 'geometry' ? { ...floor, layout: { ...floor.layout, rows } } : floor
-  const dirty = Boolean(working && !equalRows(working, baseline.current.rows) || draftName && draftName !== baseline.current.name)
+  const dirty = Boolean(working && !equalRows(working, storedRows) || draftName && draftName !== floor.name)
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false) }, [dirty, onDirtyChange])
   const [camera, setCamera] = useState(initialCamera)
   const [tool, setTool] = useState<GeometryTool>(viewing ? 'pan' : 'select')
@@ -164,7 +169,7 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
     if (commit([...rows, ...clones])) select(clones.map(row => row.id))
   }
 
-  async function save(before: RackRow[], after: RackRow[]) {
+  async function save(after: RackRow[], replay?: Floor) {
     if (saving.current) return false
     saving.current = true
     setBusy(true)
@@ -175,18 +180,21 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
       await change(data => {
         const match = findFloor(data.warehouses, floor.id)
         if (!match || match.floor.layout.kind !== 'geometry') throw new Error('Этот этаж был удалён.')
-        if (!equalRows(asStreets(match.floor.layout.rows), before) || match.floor.lengthM !== baseline.current.lengthM || match.floor.widthM !== baseline.current.widthM || draftName && match.floor.name !== baseline.current.name) {
-          throw new Error('План изменён в другой вкладке. Повторите действие на обновлённом плане.')
+        checkVersion(replay ?? floor, match.floor)
+        match.floor.layout.rows = replay ? replayRows(storedRows, after, asStreets(match.floor.layout.rows)) : after
+        if (draftName && draftName !== floor.name) {
+          if (replay && match.floor.name !== floor.name && match.floor.name !== draftName) throw Error('Имя этажа изменено в обеих вкладках.')
+          match.floor.name = draftName
         }
-        match.floor.layout.rows = after
-        if (draftName) match.floor.name = draftName
-        match.warehouse.updatedAt = new Date().toISOString()
+        touch(match.warehouse, match.block, match.floor)
         validateWarehouse(match.warehouse)
         return data
       })
       return true
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Не удалось сохранить геометрию.')
+      if (failure instanceof ConcurrentEdit) setConflict({ latest: failure.latest as Floor })
+      else if (replay && failure instanceof Error) setConflict({ latest: replay, reason: failure.message })
+      else setError(failure instanceof Error ? failure.message : 'Не удалось сохранить геометрию.')
       return false
     } finally { saving.current = false; setBusy(false) }
   }
@@ -198,7 +206,6 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
       setError('Проверьте длину улицы.')
       return false
     }
-    if (!working && !draftName) baseline.current = { rows, name: floor.name, lengthM: floor.lengthM, widthM: floor.widthM }
     setWorking(after)
     setHistory({ past: [...(canUndo ? history.past : []), { before: rows, after }].slice(-50), future: [] })
     return true
@@ -268,7 +275,7 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
   }
 
   function finishEditing() {
-    cancelEdit(); report('')
+    cancelEdit(); report(''); setConflict(undefined)
     setWorking(undefined); clearDraftName(); setHistory({ past: [], future: [] })
     setViewing(true); setTool('pan'); select([])
   }
@@ -276,12 +283,11 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
   async function saveAndView() {
     if (zone) { report('Укажите место для зоны на плане или нажмите Esc.', () => setTool('place')); return }
     if (drafting) { setError('Сначала добавьте объект из боковой панели или закройте его черновик.'); return }
-    if (!dirty || await save(baseline.current.rows, rows)) finishEditing()
+    if (!dirty || await save(rows)) finishEditing()
   }
 
   function returnToEditing() {
-    baseline.current = { rows: storedRows, name: floor.name, lengthM: floor.lengthM, widthM: floor.widthM }
-    setViewing(false); setTool('select'); select([])
+    setSnapshot(incoming); setViewing(false); setTool('select'); select([])
   }
 
   useEffect(() => {
@@ -360,6 +366,9 @@ export function GeometryEditor({ report, libraryHost, library, floor, blockName,
   const sectionOffset = current && sectionIndex > 0
     ? roundM(current.sections.slice(0, sectionIndex).reduce((sum, item) => sum + item.lengthM, 0)) : 0
   return <>
+    {conflict && <Conflict busy={busy} reason={conflict.reason} cancel={() => setConflict(undefined)}
+      refresh={() => void refresh().then(finishEditing).catch(() => setConflict({ ...conflict, reason: 'Не удалось обновить этаж.' }))}
+      replay={() => void save(rows, conflict.latest).then(ok => { if (ok) finishEditing() })}/>}
     {libraryHost && !viewing && createPortal(<Library library={library} change={change} report={report} disabled={drafting || busy}
       place={item => { setZone(item); showRows(); setTool('place'); select([]) }}/>, libraryHost)}
     <section className={'workspace ' + (light ? 'light-workspace' : '')} aria-label="Область чертежа">

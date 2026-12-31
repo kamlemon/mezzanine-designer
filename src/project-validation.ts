@@ -28,7 +28,7 @@ export function checkProjectSize(bytes: number) {
 }
 
 export function projectFile(warehouse: Warehouse) {
-  const contents = JSON.stringify({ version: 4, warehouse })
+  const contents = JSON.stringify({ version: 4, warehouse }, (key, value) => key === 'revision' ? undefined : value)
   // Validate the actual serialized representation before offering a backup.
   parseProjectFile(contents)
   return contents

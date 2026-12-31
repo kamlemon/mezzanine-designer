@@ -33,8 +33,8 @@ export function Library({ library, change, place, report, disabled }: {
         await change(workspace => {
           const lib = workspace.library ??= { folders: [], zones: [] }
           if ((zone ? lib.zones : lib.folders).some(item => item.name.toLowerCase() === name.toLowerCase())) throw Error('Название уже занято.')
-          if (zone) lib.zones.push({ id: newId(), name, lengthM, widthM, icon })
-          else lib.folders.push({ id: newId(), name })
+          if (zone) lib.zones.push({ revision: newId(), id: newId(), name, lengthM, widthM, icon })
+          else lib.folders.push({ revision: newId(), id: newId(), name })
           return workspace
         })
         setForm(undefined); setSearch('')

@@ -4,11 +4,11 @@ export { validDimension } from './geometry'
 
 type Origin = { xM: number; yM: number }
 export type FloorLayout = { kind: 'geometry'; origin: Origin; rows: RackRow[] } | { kind: 'demo'; origin: Origin }
-export type Floor = { id: string; name: string; lengthM: number; widthM: number; layout: FloorLayout }
-export type Block = { id: string; name: string; floors: Floor[] }
-export type Warehouse = { id: string; code: string; name: string; updatedAt: string; blocks: Block[]; lastFloorId?: string }
-export type ZoneTemplate = { id: string; name: string; icon: string; lengthM: number; widthM: number }
-export type Workspace = { library?: { folders: { id: string; name: string }[]; zones: ZoneTemplate[] }; version: 3; warehouses: Warehouse[]; activeFloorId?: string }
+export type Floor = { revision?: string; id: string; name: string; lengthM: number; widthM: number; layout: FloorLayout }
+export type Block = { revision?: string; id: string; name: string; floors: Floor[] }
+export type Warehouse = { revision?: string; id: string; code: string; name: string; updatedAt: string; blocks: Block[]; lastFloorId?: string }
+export type ZoneTemplate = { revision?: string; id: string; name: string; icon: string; lengthM: number; widthM: number }
+export type Workspace = { library?: { folders: { revision?: string; id: string; name: string }[]; zones: ZoneTemplate[] }; version: 3; warehouses: Warehouse[]; activeFloorId?: string }
 
 import { defaultDimensions } from './project-validation'
 export { defaultDimensions, parseProjectFile, projectFile, migrateWorkspace, checkProjectSize } from './project-validation'

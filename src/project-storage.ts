@@ -1,3 +1,4 @@
+import { initializeRevisions } from './concurrency'
 import { migrateWorkspace, seedWorkspace } from './projects'
 import type { Workspace } from './projects'
 
@@ -12,7 +13,9 @@ function openDatabase() {
     const request = indexedDB.open('mezzanine-designer', 3)
     request.onupgradeneeded = event => {
       if (event.oldVersion === 0) {
-        request.result.createObjectStore(storeName).add(seedWorkspace(), key)
+        const seeded = seedWorkspace()
+        seeded.warehouses.forEach(initializeRevisions)
+        request.result.createObjectStore(storeName).add(seeded, key)
         return
       }
       const transaction = request.transaction!
@@ -20,7 +23,9 @@ function openDatabase() {
       const read = store.get(key)
       read.onsuccess = () => {
         try {
-          store.put(migrateWorkspace(read.result), key)
+          const migrated = migrateWorkspace(read.result)
+          migrated.warehouses.forEach(initializeRevisions)
+          store.put(migrated, key)
         } catch {
           migrationError = new Error('Не удалось обновить хранилище. Исходные данные сохранены.')
           transaction.abort()
@@ -53,7 +58,10 @@ async function runTransaction(change?: WorkspaceChange): Promise<Workspace> {
         const current = request.result as Workspace | undefined
         if (current?.version !== 3) throw new Error('Версия хранилища проектов не поддерживается.')
         result = change ? change(current) : current
-        if (change) store.put(result, key)
+        if (change) {
+          result.warehouses.forEach(initializeRevisions)
+          store.put(result, key)
+        }
       } catch (error) {
         failure = error
         transaction.abort()
