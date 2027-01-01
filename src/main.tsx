@@ -1,7 +1,7 @@
 import { useErrors } from './notifications'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Eye, EyeOff, Focus, FolderOpen, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Pencil, Plus, Ruler, Settings2, Sun, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Focus, Grid2X2, Hand, Layers3, LayoutGrid, Maximize, Minus, Moon, MousePointer2, PanelLeftClose, PanelRightClose, Pencil, Plus, Ruler, Settings2, Sun, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import '@fontsource-variable/inter'
 import { accentInk, drawPlan, drawRack, layers, rackDimensions, rackLevelAt, rackLevels, rows } from './drawing'

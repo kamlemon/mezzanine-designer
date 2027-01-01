@@ -1,5 +1,6 @@
 import { ArrowDownUp, Crosshair, Grid2X2, Hash, Move, X } from 'lucide-react'
-import { maxCopyCount } from './street-copies'
+import type { ReactNode } from 'react'
+import { duplicateStreet, maxCopyCount, translated } from './street-copies'
 import { boundsOf, mm, streetLimit, rowCorners, createStreet, groupStreets, isMillimetre, parseMetres, roundM, streetAxis, streetNumber, validDimension } from './geometry'
 import type { RackRow, StreetMode } from './geometry'
 import { formatMetres, newId } from './projects'
@@ -36,9 +37,7 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
   if (draft.copying && draft.original && !draft.neighbour && !draft.wall && !draft.rectangleM) {
     const source=draft.original, saved=streetDraftFromRows(source,[],false)!, origin=streetAxis(source)!.start
     if (isMillimetre(x) && isMillimetre(y) && ['mode','reverse','count','width','depth','evenDepth','gap','parity','angle'].every(key=>draft[key as keyof StreetDraft]===saved[key as keyof StreetDraft])) {
-      return source.map(row=>({...row, id:nextId(), xM:roundM(row.xM+x-origin.x), yM:roundM(row.yM+y-origin.y),
-        name:'Улица '+number+(source.length===1 ? '' : row.street!.odd ? ' · Н' : ' · Ч'),
-        sections:row.sections.map(s=>({...s,id:nextId()})),street:{...row.street!,id:draft.id,name:'Улица '+number}}))
+      return duplicateStreet(translated(source, { dx: x - origin.x, dy: y - origin.y }), 'Улица ' + number, draft.id, nextId)
     }
   }
   const limit = streetLimit(mode)
@@ -52,7 +51,7 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
   if (!isMillimetre(x)) throw new Error('Проверьте координату X.')
   const legacyAngle = !both && draft.original?.length === 1 && draft.original[0].angle === angle
   if (!isMillimetre(y) || angle !== 0 && angle !== 90 && !legacyAngle) throw new Error('Проверьте координату Y и ориентацию.')
-  const group = draft.neighbour && groupStreets(rows).get(draft.neighbour)
+  const group = draft.neighbour ? groupStreets(rows).get(draft.neighbour) : undefined
   const axis = group ? streetAxis(group) : undefined
   if (draft.neighbour && (!axis || axis.angle !== 0 && axis.angle !== 90)) throw new Error('Выберите горизонтальную или вертикальную соседнюю улицу.')
   const result = createStreet({ rectangleM: draft.rectangleM, xM: x, yM: y, angle: axis?.angle ?? angle, evenDepthM, mode, id: draft.id, name: 'Улица ' + number, count, unitM, depthM, gapM, betweenM: draft.original?.[0].street?.betweenM ?? 0, oddOnLeft: draft.parity === 'left', reverse: draft.reverse }, nextId)
@@ -60,7 +59,7 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
       const original = draft.original?.find(item => both && draft.original?.length === 2
         ? item.street?.odd === row.street?.odd : item.street?.side === row.street?.side)
       if (!original) return row
-      const keepLengths = !draft.rectangleM && unitM === draft.original?.[0].sections[0].lengthM
+      const keepLengths = !draft.rectangleM && unitM === draft.original?.find(item => item.street?.side === 'left')?.sections[0].lengthM
       const keepDepths = row.depthM === original.depthM
       return {
         ...row,
@@ -71,9 +70,10 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
         }),
       }
     })
-  if (axis) {
+  if (axis && group) {
     const own = streetAxis(result)!
-    const spacing = draft.direction === 'right' ? -(mm(axis.rightExtent) + mm(own.leftExtent)) : mm(axis.leftExtent) + mm(own.rightExtent)
+    const clearance = Math.max(mm(group[0].street!.betweenM), mm(result[0].street!.betweenM))
+    const spacing = draft.direction === 'right' ? -(mm(axis.rightExtent) + mm(own.leftExtent) + clearance) : mm(axis.leftExtent) + mm(own.rightExtent) + clearance
     const dx = mm(axis.start.x) - mm(own.start.x) - (axis.angle === 90 ? spacing : 0)
     const dy = mm(axis.start.y) - mm(own.start.y) + (axis.angle === 0 ? spacing : 0)
     return result.map(row => ({ ...row, xM: (mm(row.xM) + dx) / 1000, yM: (mm(row.yM) + dy) / 1000 }))
@@ -110,7 +110,7 @@ export function streetDraftFromRows(rows: RackRow[], floorRows: RackRow[], copyi
 }
 
 export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, save, pick, sketch, sourcePicker }: {
-  sourcePicker?: React.ReactNode; draft: StreetDraft; rows: RackRow[]; preview?: RackRow[]; busy: boolean
+  sourcePicker?: ReactNode; draft: StreetDraft; rows: RackRow[]; preview?: RackRow[]; busy: boolean
   onChange: (draft: StreetDraft) => void; close: () => void; save: () => void; pick: () => void; sketch: () => void
 }) {
   const streets = [...groupStreets(rows)].filter(([id, pair]) => id !== draft.id && (pair[0].angle === 0 || pair[0].angle === 90))
@@ -129,7 +129,7 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
     const coordinate = key === 'x' || key === 'y'
     return <label className="street-field"><span>{label}</span><div className="street-input">
       <input aria-label={accessible} inputMode="decimal" value={coordinate && calculated ? calculated[key] : draft[key]}
-        onChange={event => update({ ...(coordinate && draft.autoCopy ? {autoCopy:false} : {}), ...(coordinate && calculated ? { ...calculated, wall: undefined, neighbour: '', autoCopy: false } : {}), [key]: event.currentTarget.value })} required/><span aria-hidden="true">м</span>
+        onChange={event => update({ ...(coordinate && calculated ? { ...calculated, wall: undefined, neighbour: '' } : {}), ...(coordinate && { autoCopy: false }), [key]: event.currentTarget.value })} required/><span aria-hidden="true">м</span>
     </div></label>
   }
   return <aside className="inspector geometry-inspector street-panel" aria-label={title}>

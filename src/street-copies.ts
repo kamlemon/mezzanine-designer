@@ -1,9 +1,32 @@
 import { boundsOf, groupStreets, roundM, rowCorners, streetNumber } from './geometry'
 import type { RackRow } from './geometry'
+import { maxProjectBytes } from './project-format'
 
 type FloorSize = { lengthM: number; widthM: number }
 type Interval = [number, number]
 export const maxCopyCount = 1_000_000 // 0…999999, the project’s street-number namespace
+const sizeError = 'Копии превысят лимит проекта 32 МиБ. Уменьшите количество. Копии не добавлены.'
+
+export function duplicateStreet(rows: RackRow[], name: string, streetId: string, id: () => string): RackRow[] {
+  return rows.map(row => {
+    if (!row.street) throw Error('Выберите исходную улицу.')
+    return {
+      ...row, id: id(), name: rows.length === 1 ? name : name + (row.street.odd ? ' · Н' : ' · Ч'),
+      sections: row.sections.map(section => ({ ...section, id: id() })),
+      street: { ...row.street, id: streetId, name },
+    }
+  })
+}
+
+/** Lower bound for complete serialized rows, not just their ids.
+ * Real names/numbers and coordinates may occupy more bytes, so the caller
+ * checks the exact warehouse size before committing and again before saving. */
+export function minimumBatchBytes(shape: RackRow[], count: number) {
+  const sizedId = '0'.repeat(32)
+  const rows = duplicateStreet(shape, 'Улица 0', sizedId, () => sizedId)
+    .map(row => ({ ...row, xM: 0, yM: 0 }))
+  return count * (new Blob([JSON.stringify(rows)]).size - 1) - 1
+}
 
 /** One-dimensional packing across the selected street. Reserve the envelope of
  * each whole street (including its traffic aisle), and each independent zone.
@@ -12,11 +35,7 @@ export function copyPositions(shape: RackRow[], existing: RackRow[], floor: Floo
   if (!Number.isSafeInteger(count) || count < 1 || count > maxCopyCount)
     throw Error('Введите количество копий: целое число от 1 до ' + maxCopyCount + '.')
   if (!shape.length) throw Error('Выберите исходную улицу.')
-  // Refuse an impossible export before allocating potentially millions of ids.
-  // Lower bound only: count the actual fixed-width id fields, no estimates of names.
-  const minimumBytes = shape.reduce((sum,r)=>sum+2*32+r.sections.length*32,0)
-  if (count * minimumBytes > 32*1024*1024)
-    throw Error('Копии превысят лимит проекта 32 МиБ. Уменьшите количество. Копии не добавлены.')
+  if (minimumBatchBytes(shape, count) > maxProjectBytes) throw Error(sizeError)
   const rad = shape[0].angle * Math.PI / 180
   // Imported non-orthogonal single rows keep their angle. Pack their full
   // bounds along the dominant normal without squeezing through corners.
@@ -123,8 +142,9 @@ export function translated(rows: RackRow[], {dx,dy}: {dx: number;dy: number}) {
 
 /** Allocate only after the whole batch fits. Every copy is an independent,
  * deep geometry snapshot; one caller commit makes it one Undo operation. */
-export function makeStreetCopies(shape: RackRow[], existing: RackRow[], floor: FloorSize, count: number, automatic: boolean, id: () => string, fromOtherFloor = false) {
+export function makeStreetCopies(shape: RackRow[], existing: RackRow[], floor: FloorSize, count: number, automatic: boolean, id: () => string, fromOtherFloor = false, remainingBytes = maxProjectBytes) {
   const positions = copyPositions(shape, existing, floor, count, automatic, fromOtherFloor)
+  if (minimumBatchBytes(shape, count) > remainingBytes) throw Error(sizeError)
   const used = new Set(existing.flatMap(r => r.street ? [streetNumber(r.street.name)] : []))
   let number = streetNumber(shape[0].street!.name)!
   if (used.has(number)) throw Error('Улица с таким номером уже существует.')
@@ -134,9 +154,6 @@ export function makeStreetCopies(shape: RackRow[], existing: RackRow[], floor: F
     if (used.has(number)) throw Error('Недостаточно свободных номеров улиц. Копии не добавлены.')
     used.add(number)
     const name = 'Улица ' + number, streetId = id()
-    return translated(shape, offset).map(row => ({
-      ...row, id:id(), name: shape.length === 1 ? name : name + (row.street!.odd ? ' · Н' : ' · Ч'),
-      sections:row.sections.map(s=>({...s, id:id()})), street:{...row.street!, id:streetId, name},
-    }))
+    return duplicateStreet(translated(shape, offset), name, streetId, id)
   })
 }

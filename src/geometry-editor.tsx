@@ -1,9 +1,9 @@
 import { PlacedZoneColor } from './zone-color-field'
 import { FloorStreetPicker } from './floor-street-picker'
-import { copyPositions, makeStreetCopies, translated } from './street-copies'
-import { streetAxis } from './geometry'
+import { copyPositions, duplicateStreet, makeStreetCopies, translated } from './street-copies'
 import { Conflict } from './conflict'
 import { checkVersion, ConcurrentEdit, replayRows, touch } from './concurrency'
+import { checkProjectEditSize, checkProjectSize, maxProjectBytes, projectByteLength } from './project-format'
 import { validateWarehouse } from './project-validation'
 import { createPortal } from 'react-dom'
 import { Library } from './library'
@@ -15,7 +15,7 @@ import { Check, Copy, Crosshair, Eye, Focus, Grid2X2, Hand, Layers3, Magnet, Max
 import type { LucideIcon } from 'lucide-react'
 import { GeometryCanvas, initialCamera, limitedZoom } from './geometry-canvas'
 import type { GeometryTool } from './geometry-canvas'
-import { asStreets, boundsOf, rowCorners, groupStreets, isMillimetre, parseMetres, roundM, rowConflicts, rowLength, rowWithin, sectionNumber, streetNumber, validDimension } from './geometry'
+import { asStreets, boundsOf, rowCorners, groupStreets, streetAxis, parseMetres, roundM, rowConflicts, rowLength, rowWithin, sectionNumber, streetNumber, validDimension } from './geometry'
 import type { RackRow, RowRectangle } from './geometry'
 import { areaM2, findFloor, formatMetres, newId } from './projects'
 import type { Floor, Workspace, Warehouse } from './projects'
@@ -177,11 +177,7 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
   function cloneStreet(moved: RackRow[]) {
     const draft = streetDraftFromRows(moved, rows, true)
     if (!draft) return
-    const clones = moved.map(row => ({
-      ...row, id: newId(), name: ('Улица ' + draft.number) + (row.street?.odd ? ' · Н' : ' · Ч'),
-      sections: row.sections.map(section => ({ ...section, id: newId() })),
-      street: row.street && { ...row.street, id: draft.id, name: 'Улица ' + draft.number },
-    }))
+    const clones = duplicateStreet(moved, 'Улица ' + draft.number, draft.id, newId)
     if (commit([...rows, ...clones])) select(clones.map(row => row.id))
   }
 
@@ -197,6 +193,7 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
         const match = findFloor(data.warehouses, floor.id)
         if (!match || match.floor.layout.kind !== 'geometry') throw new Error('Этот этаж был удалён.')
         checkVersion(replay ?? floor, match.floor)
+        const previousBytes = projectByteLength(match.warehouse)
         match.floor.layout.rows = replay ? replayRows(storedRows, after, asStreets(match.floor.layout.rows)) : after
         if (draftName && draftName !== floor.name) {
           if (replay && match.floor.name !== floor.name && match.floor.name !== draftName) throw Error('Имя этажа изменено в обеих вкладках.')
@@ -204,6 +201,7 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
         }
         touch(match.warehouse, match.block, match.floor)
         validateWarehouse(match.warehouse)
+        checkProjectEditSize(previousBytes, projectByteLength(match.warehouse))
         return data
       })
       return true
@@ -288,8 +286,19 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
     }
     if (streetDraft.copying) {
       try {
-        const batch=makeStreetCopies(pair,rows,floor,Number(streetDraft.copies ?? '1'),Boolean(streetDraft.autoCopy),newId,streetDraft.otherFloor)
-        if (!commit([...rows,...batch.flat()])) return
+        // Include current unsaved rows and the entire warehouse in the backup budget.
+        // Clone metadata only; never modify the original floor or incoming workspace.
+        const candidate = (nextRows: RackRow[]): Warehouse => ({
+          ...warehouse, blocks: warehouse.blocks.map(block => ({
+            ...block, floors: block.floors.map(item => item.id === floor.id && item.layout.kind === 'geometry'
+              ? { ...item, name: draftName ?? item.name, layout: { ...item.layout, rows: nextRows } } : item),
+          })),
+        })
+        const remainingBytes = maxProjectBytes - projectByteLength(candidate(rows))
+        const batch = makeStreetCopies(pair, rows, floor, Number(streetDraft.copies ?? '1'), Boolean(streetDraft.autoCopy), newId, streetDraft.otherFloor, remainingBytes)
+        const after = [...rows, ...batch.flat()]
+        checkProjectSize(projectByteLength(candidate(after)))
+        if (!commit(after)) return
         setStreetDraft(undefined); setTool('select'); select(batch.at(-1)!.map(r=>r.id))
       } catch (e) { report(e instanceof Error ? e.message : 'Не удалось создать копии.',()=>document.querySelector<HTMLInputElement>('.street-panel input[type="number"]')?.focus()) }
       return

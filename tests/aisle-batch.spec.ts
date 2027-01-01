@@ -2,8 +2,10 @@ import { test,expect } from '@playwright/test'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readFile } from 'node:fs/promises'
-import { copyPositions, makeStreetCopies } from '../src/street-copies'
+import { copyPositions, makeStreetCopies, minimumBatchBytes } from '../src/street-copies'
 import { boundsOf, rowConflicts, rowCorners, type RackRow } from '../src/geometry'
+import { checkProjectEditSize, maxProjectBytes, projectByteLength, serializeProject } from '../src/project-format'
+import { zoneGlyphKey } from '../src/zone-color'
 import { projectFile, parseProjectFile } from '../src/projects'
 import { streetDraftFromRows, streetRows } from '../src/street-draft'
 import { id, street, project, click, stored } from './review-fixtures'
@@ -53,6 +55,47 @@ test('manually adjusted single-sided copies retain saved spacing',()=>{
   const draft={...streetDraftFromRows(src,src,true)!,wall:'right',inset:'1',count:'4'}
   expect(streetRows(draft,src,id,floor)[0].street?.betweenM).toBe(.225)
 })
+test('manual neighbouring copies preserve asymmetric lengths even when right row precedes left and gap is nonzero', () => {
+  for (const angle of ['0', '90']) {
+    const src = street({ id: id(), x: '35', y: '22', angle, width: '1' }).reverse()
+    src[0].sections[0].lengthM = 1.125
+    src[1].sections[0].lengthM = 1.375
+    for (const row of src) row.street!.betweenM = .25
+    const base = streetDraftFromRows(src, src, true)!
+    const dimensions = {lengthM:160,widthM:64}
+    for (const direction of ['left', 'right'] as const) {
+      const proposed = streetRows({...base, neighbour:src[0].street!.id, direction}, src, id,dimensions)
+      const [copy] = makeStreetCopies(proposed, src, dimensions,1,false,id)
+      for (const row of copy) expect(row.sections.map(s=>s.lengthM)).toEqual(src.find(r=>r.street!.side===row.street!.side)!.sections.map(s=>s.lengthM))
+      const [a,b]=[src,copy].map(rows=>boundsOf(rows.flatMap(r=>rowCorners(r))))
+      const gap=angle==='0'? Math.max(a.minY-b.maxY,b.minY-a.maxY):Math.max(a.minX-b.maxX,b.minX-a.maxX)
+      expect(gap).toBeCloseTo(.25)
+    }
+    const w=streetRows({...base,wall:'right',inset:'1'},src,id,dimensions)
+    for (const row of w) expect(row.sections.map(s=>s.lengthM)).toEqual(src.find(r=>r.street!.side===row.street!.side)!.sections.map(s=>s.lengthM))
+  }
+})
+test('size preflight rejects large export-incompatible batches and respects existing warehouse budget',()=>{
+  const large = street({ id:id(), mode:'continuous', count:'999', x:'1', y:'1', width:'0.001', depth:'1' })
+  const hugeFloor={lengthM:100_000,widthM:32}
+  let allocated=0; const addId=()=>String(++allocated).padStart(32,'0')
+  expect(()=>makeStreetCopies(large,[],hugeFloor,999,true,addId,true)).toThrow('32 МиБ')
+  expect(allocated).toBe(0)
+  const src=r(1,0), copy=shape(src)
+  const current=project(src)
+  expect(projectByteLength(current.warehouse)).toBe(Buffer.byteLength(serializeProject(current.warehouse)))
+  expect(()=>makeStreetCopies(copy,src,hugeFloor,2,true,addId,false,minimumBatchBytes(copy,2)-1)).toThrow('32 МиБ')
+  expect(allocated).toBe(0)
+  const next=makeStreetCopies(copy,src,hugeFloor,2,true,addId).flat()
+  const actualBytes=projectByteLength(project([...src,...next]).warehouse)
+  expect(actualBytes).toBeGreaterThan(projectByteLength(current.warehouse)+minimumBatchBytes(copy,2))
+  expect(actualBytes).toBeLessThan(maxProjectBytes)
+  // Previous clients permitted oversized local data. Deletions must still save.
+  expect(()=>checkProjectEditSize(maxProjectBytes+100,maxProjectBytes+10)).not.toThrow()
+  expect(()=>checkProjectEditSize(maxProjectBytes+10,maxProjectBytes+11)).toThrow('32 МиБ')
+  expect(()=>checkProjectEditSize(maxProjectBytes+10,maxProjectBytes+10)).toThrow('32 МиБ')
+  expect(()=>checkProjectEditSize(maxProjectBytes-1,maxProjectBytes+1)).toThrow('32 МиБ')
+})
 test('batch failure is atomic and invalid quantities are rejected',()=>{
   const src=r(1,0);const orig=JSON.stringify(src);let minted=0
   expect(()=>makeStreetCopies(shape(src),src,{lengthM:5,widthM:20},5,true,()=>String(++minted))).toThrow('помещается 4 из 5')
@@ -65,6 +108,11 @@ test('source floor does not dictate target coordinates: retry another clear long
   const all=makeStreetCopies(shape(src,existing),existing,{lengthM:10,widthM:20},3,true,id,true).flat()
   expect(all.every(r=>r.yM>=5 && r.xM<=10)).toBeTruthy()
   expect(rowConflicts([...existing,...all]).size).toBe(0)
+})
+test('contrasting glyph cache is bounded regardless of unique zone fills', () => {
+  const keys = new Set(Array.from({length:5000},(_,i)=>zoneGlyphKey({zoneIcon:'Forklift',zoneColor:'#'+(i*3301).toString(16).padStart(6,'0')},false)))
+  expect(keys.size).toBe(2)
+  expect(zoneGlyphKey({zoneIcon:'Forklift'},true)).not.toBe(zoneGlyphKey({zoneIcon:'Forklift'},false))
 })
 test('schema 4 accepts only RGB on placed zones and keeps legacy colourless zones',()=>{
   const a=z(0,0,2,1);const b={...z(4,4,2,2),zoneColor:'#c337a0'}
@@ -110,13 +158,22 @@ test('offline file: RGB picker, template edit/delete with cancel, saved instance
   await page.getByLabel('Файл проекта JSON').setInputFiles({name:'qa.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))})
   await click(page,'Открыть этаж Этаж');await click(page,'К редактированию')
   await page.getByText('Библиотека',{exact:true}).click();await click(page,'Создать зону')
-  await page.getByLabel('Название зоны').fill('Сортировка');await page.getByLabel('Цвет R',{exact:true}).fill('196')
+  await page.getByLabel('Название зоны').fill('Сортировка')
+  await page.getByLabel('Цвет R',{exact:true}).fill('12')
+  await click(page,'Создать зону')
+  await expect(page.getByLabel('Цвет R',{exact:true})).toHaveValue('116')
+  await expect(page.getByLabel('Палитра цвета оперзоны')).toHaveValue('#74d5cf')
+  await page.getByLabel('Цвет R',{exact:true}).fill('196')
   await page.getByLabel('Цвет G',{exact:true}).fill('15');await page.getByLabel('Цвет B',{exact:true}).fill('72')
   await click(page,'Создать');await page.getByTitle('Разместить на плане').click()
   const box=(await page.getByLabel('Технический план мезонина').boundingBox())!
   await page.mouse.click(box.x+box.width/2,box.y+box.height/2)
   await click(page,'Сохранить');await expect(page.getByText('К редактированию',{exact:true})).toBeVisible()
   await click(page,'К редактированию');await click(page,'Изменить цвет шаблона Сортировка')
+  await page.getByLabel('Палитра цвета оперзоны').fill('#1054cf')
+  await click(page,'Изменить цвет шаблона Сортировка')
+  await expect(page.getByLabel('Цвет R',{exact:true})).toHaveValue('196')
+  await expect(page.getByLabel('Палитра цвета оперзоны')).toHaveValue('#c40f48')
   await page.getByLabel('Палитра цвета оперзоны').fill('#1054cf');await click(page,'Сохранить цвет')
   page.once('dialog',d=>d.dismiss());await click(page,'Удалить шаблон Сортировка');await expect(page.getByTitle('Разместить на плане')).toBeVisible()
   page.once('dialog',d=>d.accept());await click(page,'Удалить шаблон Сортировка');await expect(page.getByTitle('Разместить на плане')).toHaveCount(0)

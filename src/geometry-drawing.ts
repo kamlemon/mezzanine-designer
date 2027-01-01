@@ -1,3 +1,4 @@
+import { zoneGlyphKey } from './zone-color'
 import { boundsOf, groupStreets, rowCorners, rowPoint, rowLength, sectionNumber, streetNumber } from './geometry'
 import type { Bounds, Guide, PointM, RackRow } from './geometry'
 import { formatMetres } from './projects'
@@ -185,7 +186,7 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     if (row.zoneIcon) {
       const ink = invalid ? danger : active ? accent : row.zoneColor ?? (light ? '#17675e' : '#74d5cf')
       polygon(corners, ink, row.zoneColor ?? (light ? '#e5f7f5' : '#102d33'))
-      const icon = options.icons?.get(row.zoneIcon + ':' + (row.zoneColor ?? ''))
+      const icon = options.icons?.get(zoneGlyphKey(row, light)!)
       if (icon?.naturalWidth) {
         const w = b.maxX - b.minX, h = b.maxY - b.minY
         const short = Math.min(w, h), long = Math.max(w, h)

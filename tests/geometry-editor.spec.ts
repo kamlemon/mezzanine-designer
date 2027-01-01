@@ -41,7 +41,16 @@ async function startSingleStreet(page: Page, values: { x?: string; y?: string; l
 }
 
 async function planCoordinates(page: Page) {
-  const b = (await page.getByLabel('Технический план мезонина').boundingBox())!
+  const canvas = page.getByLabel('Технический план мезонина')
+  // Opening/closing the wider street inspector resizes the drawing. Wait
+  // for ResizeObserver and the corresponding Canvas backing-store frame.
+  await expect.poll(() => canvas.evaluate(el => {
+    const drawing = el as HTMLCanvasElement
+    const box = drawing.getBoundingClientRect()
+    return Math.abs(drawing.width - box.width * devicePixelRatio) <= 1 &&
+      Math.abs(drawing.height - box.height * devicePixelRatio) <= 1
+  })).toBe(true)
+  const b = (await canvas.boundingBox())!
   const ppm = Math.min((b.width - 190) / 24, (b.height - 234) / 12)
   const originX = b.x + b.width / 2 - 12 * ppm
   const originY = b.y + b.height / 2 + 6 * ppm + 14
@@ -504,11 +513,16 @@ test('resizes only selected racks on both sides, undoes and restores through JSO
   await openUserFloor(page)
   await page.getByText('Новая улица',{exact:true}).click()
   await page.getByText('Добавить улицу').click()
+  // Wait for the draft to be replaced and for the first pointer selection
+  // before extending it with a modifier click (React commits asynchronously).
+  await expect(footer(page)).toContainText('1 УЛ. · 8 СЕКЦ.')
   const pt = await planCoordinates(page)
   await page.mouse.click(...pt(6,2.5))
+  await expect(page.getByRole('button', { name: 'Применить параметры секции' })).toBeVisible()
   await page.keyboard.down('Control')
   await page.mouse.click(...pt(10,2.5))
   await page.keyboard.up('Control')
+  await expect(page.getByRole('button', { name: 'Применить ко всем' })).toBeVisible()
   await page.getByLabel('Длина секции, м').fill('1,751')
   await page.getByLabel('Глубина секции, м').fill('1,305')
   await page.getByText('Применить ко всем').click()
