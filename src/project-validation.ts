@@ -1,3 +1,4 @@
+import { isZoneColor } from './zone-color'
 import { zoneIcons } from './zone-icons'
 import { asStreets, groupStreets, isMillimetre, rowPoint, maxSectionsPerRow, rowLength, rowWithin, validDimension, streetLimit, streetNumber, rowConflicts } from './geometry'
 import type { RackRow } from './geometry'
@@ -146,6 +147,11 @@ function decodeWarehouse(value: unknown, version: 1 | 2 | 3 | 4, at: (field: str
           const icon = asText(row.zoneIcon, 60)
           if (!Object.hasOwn(zoneIcons, icon) || row.street || sections.length !== 1 || sections[0].removed || sections[0].depthM || angle !== 0) throw new Error('Некорректная зона.')
           result.zoneIcon = icon
+        }
+        if (row.zoneColor !== undefined) {
+          at(path + '.zoneColor')
+          if (!result.zoneIcon || !isZoneColor(row.zoneColor)) throw Error('Некорректный RGB-цвет зоны.')
+          result.zoneColor = row.zoneColor.toLowerCase()
         }
         at(path + '.reverse')
         if (row.reverse === true) result.reverse = true

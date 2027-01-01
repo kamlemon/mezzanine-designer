@@ -1,10 +1,11 @@
 import { ArrowDownUp, Crosshair, Grid2X2, Hash, Move, X } from 'lucide-react'
+import { maxCopyCount } from './street-copies'
 import { boundsOf, mm, streetLimit, rowCorners, createStreet, groupStreets, isMillimetre, parseMetres, roundM, streetAxis, streetNumber, validDimension } from './geometry'
 import type { RackRow, StreetMode } from './geometry'
 import { formatMetres, newId } from './projects'
 
 export type StreetDraft = {
-  mode?: StreetMode; rectangleM?: number; wall?: string; inset?: string; id: string; original?: RackRow[]; copying?: boolean; reverse: boolean; number: string; x: string; y: string; angle: string; count: string
+  copies?: string; autoCopy?: boolean; otherFloor?: boolean; mode?: StreetMode; rectangleM?: number; wall?: string; inset?: string; id: string; original?: RackRow[]; copying?: boolean; reverse: boolean; number: string; x: string; y: string; angle: string; count: string
   width: string; depth: string; evenDepth?: string; gap: string; parity: 'left' | 'right'; neighbour: string; direction: 'left' | 'right'
 }
 
@@ -30,6 +31,16 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
   const unitM = parseMetres(draft.width), depthM = parseMetres(draft.depth), gapM = both ? parseMetres(draft.gap) : 0
   const count = Number(draft.count)
   if (!/^\d+$/.test(draft.number) || !Number.isInteger(number) || number < 0 || number > 999999) throw new Error('Укажите целый номер от 0 до 999 999.')
+  // A copy is a deep snapshot, not an approximation rebuilt from the first
+  // section. Preserve legacy spacing, parity, gaps and arbitrary section sizes.
+  if (draft.copying && draft.original && !draft.neighbour && !draft.wall && !draft.rectangleM) {
+    const source=draft.original, saved=streetDraftFromRows(source,[],false)!, origin=streetAxis(source)!.start
+    if (isMillimetre(x) && isMillimetre(y) && ['mode','reverse','count','width','depth','evenDepth','gap','parity','angle'].every(key=>draft[key as keyof StreetDraft]===saved[key as keyof StreetDraft])) {
+      return source.map(row=>({...row, id:nextId(), xM:roundM(row.xM+x-origin.x), yM:roundM(row.yM+y-origin.y),
+        name:'Улица '+number+(source.length===1 ? '' : row.street!.odd ? ' · Н' : ' · Ч'),
+        sections:row.sections.map(s=>({...s,id:nextId()})),street:{...row.street!,id:draft.id,name:'Улица '+number}}))
+    }
+  }
   const limit = streetLimit(mode)
   if (!Number.isInteger(count) || count < (both ? 2 : 1) || count > limit) throw new Error('Укажите от ' + (both ? 2 : 1) + ' до ' + limit + ' стеллажей. Последний номер не выше 999.')
   if (!validDimension(unitM) || !validDimension(roundM(unitM * (both ? Math.ceil(count / 2) : count)))) throw new Error('Длина секции должна быть не менее 0,001 м с точностью до миллиметра.')
@@ -44,7 +55,7 @@ export function streetRows(draft: StreetDraft, rows: RackRow[], nextId: () => st
   const group = draft.neighbour && groupStreets(rows).get(draft.neighbour)
   const axis = group ? streetAxis(group) : undefined
   if (draft.neighbour && (!axis || axis.angle !== 0 && axis.angle !== 90)) throw new Error('Выберите горизонтальную или вертикальную соседнюю улицу.')
-  const result = createStreet({ rectangleM: draft.rectangleM, xM: x, yM: y, angle: axis?.angle ?? angle, evenDepthM, mode, id: draft.id, name: 'Улица ' + number, count, unitM, depthM, gapM, betweenM: 0, oddOnLeft: draft.parity === 'left', reverse: draft.reverse }, nextId)
+  const result = createStreet({ rectangleM: draft.rectangleM, xM: x, yM: y, angle: axis?.angle ?? angle, evenDepthM, mode, id: draft.id, name: 'Улица ' + number, count, unitM, depthM, gapM, betweenM: draft.original?.[0].street?.betweenM ?? 0, oddOnLeft: draft.parity === 'left', reverse: draft.reverse }, nextId)
     .map(row => {
       const original = draft.original?.find(item => both && draft.original?.length === 2
         ? item.street?.odd === row.street?.odd : item.street?.side === row.street?.side)
@@ -98,14 +109,14 @@ export function streetDraftFromRows(rows: RackRow[], floorRows: RackRow[], copyi
   }
 }
 
-export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, save, pick, sketch }: {
-  draft: StreetDraft; rows: RackRow[]; preview?: RackRow[]; busy: boolean
+export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, save, pick, sketch, sourcePicker }: {
+  sourcePicker?: React.ReactNode; draft: StreetDraft; rows: RackRow[]; preview?: RackRow[]; busy: boolean
   onChange: (draft: StreetDraft) => void; close: () => void; save: () => void; pick: () => void; sketch: () => void
 }) {
   const streets = [...groupStreets(rows)].filter(([id, pair]) => id !== draft.id && (pair[0].angle === 0 || pair[0].angle === 90))
   const editing = draft.original && !draft.copying
   const title = editing ? 'Изменить улицу' : 'Новая улица'
-  const axis = preview && (draft.neighbour || draft.wall) ? streetAxis(preview) : undefined
+  const axis = preview && (draft.neighbour || draft.wall || draft.autoCopy) ? streetAxis(preview) : undefined
   const calculated = axis ? { x: formatMetres(axis.start.x, false), y: formatMetres(axis.start.y, false), angle: formatMetres(axis.angle, false) } : undefined
   const angle = calculated?.angle ?? draft.angle
   const update = (patch: Partial<StreetDraft>) => {
@@ -118,7 +129,7 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
     const coordinate = key === 'x' || key === 'y'
     return <label className="street-field"><span>{label}</span><div className="street-input">
       <input aria-label={accessible} inputMode="decimal" value={coordinate && calculated ? calculated[key] : draft[key]}
-        onChange={event => update({ ...(coordinate && calculated ? { ...calculated, wall: undefined, neighbour: '' } : {}), [key]: event.currentTarget.value })} required/><span aria-hidden="true">м</span>
+        onChange={event => update({ ...(coordinate && draft.autoCopy ? {autoCopy:false} : {}), ...(coordinate && calculated ? { ...calculated, wall: undefined, neighbour: '', autoCopy: false } : {}), [key]: event.currentTarget.value })} required/><span aria-hidden="true">м</span>
     </div></label>
   }
   return <aside className="inspector geometry-inspector street-panel" aria-label={title}>
@@ -126,6 +137,13 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
       <button className="icon-button" disabled={busy} type="button" aria-label="Закрыть" onClick={close}><X size={16}/></button>
     </div>
     <form noValidate className="street-form" onSubmit={event => { event.preventDefault(); save() }}>
+      {sourcePicker}
+      {draft.copying && <section className="street-card"><h3>Копирование улицы</h3>
+        <label className="street-field">Количество копий<div className="street-input">
+          <input type="number" min={1} max={maxCopyCount} step={1} inputMode="numeric" value={draft.copies ?? '1'} onChange={e=>update({copies:e.target.value})}/>
+        </div></label>
+        <small>Это новые улицы, не считая исходной. На плане показана первая копия.</small>
+      </section>}
       <section className="street-card street-card-identity" aria-label="Улица">
         <label className="street-field"><span>Номер улицы</span><div className="street-input"><Hash size={14} aria-hidden="true"/>
           <input type="text" inputMode="numeric" pattern="[0-9]+" aria-label="Номер улицы" value={draft.number}
@@ -166,10 +184,11 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
         {angle !== '0' && angle !== '90' && <small>Исходный угол {angle}° сохранится до выбора ориентации</small>}
         <div className="street-orientation" role="group" aria-label="Ориентация">
           {(['0', '90'] as const).map(value => <button key={value} type="button" aria-pressed={angle === value} onClick={() =>
-            update({ ...(calculated ?? {}), neighbour: '', angle: value })}>{value === '0' ? 'Горизонтально' : 'Вертикально'}</button>)}
+            update({ ...(draft.autoCopy ? {} : calculated ?? {}), neighbour: '', angle: value })}>{value === '0' ? 'Горизонтально' : 'Вертикально'}</button>)}
         </div>
         <label className="street-field"><span>Размещение</span>
-          <select aria-label="Размещение улицы" value={draft.wall ? 'wall' : draft.neighbour} onChange={event => update({ ...(calculated ?? {}), wall: event.target.value === 'wall' ? 'left' : undefined, neighbour: event.target.value === 'wall' ? '' : event.target.value })}>
+          <select aria-label="Размещение улицы" value={draft.autoCopy ? 'auto-copy' : draft.wall ? 'wall' : draft.neighbour} onChange={event => update({ ...(event.target.value === 'auto-copy' && draft.original ? {x:formatMetres(streetAxis(draft.original)!.start.x,false),y:formatMetres(streetAxis(draft.original)!.start.y,false)} : calculated ?? {}), autoCopy:event.target.value === 'auto-copy', wall: event.target.value === 'wall' ? 'left' : undefined, neighbour: ['wall','auto-copy'].includes(event.target.value) ? '' : event.target.value })}>
+            {draft.copying && <option value="auto-copy">Авто · свободное место</option>}
             <option value="">По координатам X / Y</option><option value="wall">От стены</option>
             {streets.map(([id, pair]) => <option key={id} value={id}>Рядом с улицей {streetNumber(pair[0].street!.name)}</option>)}
           </select></label>
@@ -199,7 +218,7 @@ export function StreetDraftPanel({ draft, rows, preview, busy, onChange, close, 
       <div className="street-actions">
 
         <button type="button" className="outline" disabled={busy} onClick={pick}><Crosshair size={14}/> Указать на плане</button>
-        <button className="primary" disabled={busy}>{editing ? 'Применить изменения улицы' : 'Добавить улицу'}</button>
+        <button className="primary" disabled={busy}>{editing ? 'Применить изменения улицы' : draft.copying && Number(draft.copies)>1 ? 'Добавить копии · '+draft.copies : 'Добавить улицу'}</button>
       </div>
     </form>
   </aside>

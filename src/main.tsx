@@ -328,7 +328,7 @@ function App({ initial }: { initial: Workspace }) {
             if (event.currentTarget.hasPointerCapture(event.pointerId)) setPanelWidth(Math.min(330, Math.max(190, event.clientX)))
           }}/>
         </aside>}
-        {editingGeometry && floor && active ? <GeometryEditor report={setStorageError} libraryHost={libraryHost} library={workspace.library} key={floor.id} floor={floor} blockName={active.block.name}
+        {editingGeometry && floor && active ? <GeometryEditor report={setStorageError} libraryHost={libraryHost} library={workspace.library} key={floor.id} floor={floor} warehouse={active.warehouse} blockName={active.block.name}
           showInspector={right} light={light} grid={grid} visible={visible} change={change} refresh={refresh}
           viewing={viewingGeometry} setViewing={setViewingGeometry} draftName={draftFloor?.id === floor.id ? draftFloor.name : undefined}
           clearDraftName={clearDraftName} onDirtyChange={reportDirty}

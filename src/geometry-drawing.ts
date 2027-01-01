@@ -183,9 +183,9 @@ export function paintGeometry(c: CanvasRenderingContext2D, options: DrawingOptio
     const color = invalid ? danger : active ? accent : light ? '#ed854c' : '#e69c6c'
     const fill = active ? (light ? '#efddfa' : '#3a294c') : (light ? '#ffebda' : '#513c32')
     if (row.zoneIcon) {
-      const ink = invalid ? danger : active ? accent : light ? '#17675e' : '#74d5cf'
-      polygon(corners, ink, light ? '#e5f7f5' : '#102d33')
-      const icon = options.icons?.get(row.zoneIcon)
+      const ink = invalid ? danger : active ? accent : row.zoneColor ?? (light ? '#17675e' : '#74d5cf')
+      polygon(corners, ink, row.zoneColor ?? (light ? '#e5f7f5' : '#102d33'))
+      const icon = options.icons?.get(row.zoneIcon + ':' + (row.zoneColor ?? ''))
       if (icon?.naturalWidth) {
         const w = b.maxX - b.minX, h = b.maxY - b.minY
         const short = Math.min(w, h), long = Math.max(w, h)

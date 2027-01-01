@@ -1,3 +1,4 @@
+import { zoneGlyphColor } from './zone-color'
 import { zoneIcons } from './zone-icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent } from 'react'
@@ -42,12 +43,12 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   const [box, setBox] = useState<Bounds>()
   const [measure, setMeasure] = useState<PointM[]>([])
   const rows = floor.layout.kind === 'geometry' ? floor.layout.rows : []
-  const keys = [...new Set(rows.flatMap(row => row.zoneIcon ? [row.zoneIcon] : []))]
+  const keys = [...new Set(rows.flatMap(row => row.zoneIcon ? [row.zoneIcon + ':' + (row.zoneColor ?? '')] : []))]
   useEffect(() => {
     const cache = icons.current
     cache.clear()
     symbols.current?.querySelectorAll('svg').forEach(svg => {
-      const key = svg.dataset.icon!
+      const key = svg.dataset.cache!
       if (cache.has(key)) return
       const image = new Image()
       cache.set(key, image)
@@ -256,8 +257,8 @@ export function GeometryCanvas({ floor, light, grid, visible, camera, setCamera,
   }
 
   return <><div hidden ref={symbols}>{keys.map(key => {
-    const { Icon } = zoneIcons[key]
-    return <Icon key={key} data-icon={key} color={light ? "#07575d" : "#7ce6df"} size={256}/>
+    const [icon,color] = key.split(':'); const { Icon } = zoneIcons[icon]
+    return <Icon key={key} data-cache={key} data-icon={icon} color={color ? zoneGlyphColor(color) : light ? "#07575d" : "#7ce6df"} size={256}/>
   })}</div><canvas ref={ref} aria-label="Технический план мезонина"
     className={'drawing ' + (grid ? 'grid ' : '') + (light ? 'light ' : '') + (miniature ? 'miniature' : tool)}
     onPointerDown={down} onPointerMove={motion} onPointerUp={up} onPointerCancel={clearGesture} onLostPointerCapture={clearGesture}
