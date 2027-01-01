@@ -1,5 +1,9 @@
+import { PlacedZoneColor } from './zone-color-field'
+import { FloorStreetPicker } from './floor-street-picker'
+import { copyPositions, duplicateStreet, makeStreetCopies, translated } from './street-copies'
 import { Conflict } from './conflict'
 import { checkVersion, ConcurrentEdit, replayRows, touch } from './concurrency'
+import { checkProjectEditSize, checkProjectSize, maxProjectBytes, projectByteLength } from './project-format'
 import { validateWarehouse } from './project-validation'
 import { createPortal } from 'react-dom'
 import { Library } from './library'
@@ -11,10 +15,10 @@ import { Check, Copy, Crosshair, Eye, Focus, Grid2X2, Hand, Layers3, Magnet, Max
 import type { LucideIcon } from 'lucide-react'
 import { GeometryCanvas, initialCamera, limitedZoom } from './geometry-canvas'
 import type { GeometryTool } from './geometry-canvas'
-import { asStreets, boundsOf, rowCorners, groupStreets, isMillimetre, parseMetres, roundM, rowConflicts, rowLength, rowWithin, sectionNumber, streetNumber, validDimension } from './geometry'
+import { asStreets, boundsOf, rowCorners, groupStreets, streetAxis, parseMetres, roundM, rowConflicts, rowLength, rowWithin, sectionNumber, streetNumber, validDimension } from './geometry'
 import type { RackRow, RowRectangle } from './geometry'
 import { areaM2, findFloor, formatMetres, newId } from './projects'
-import type { Floor, Workspace } from './projects'
+import type { Floor, Workspace, Warehouse } from './projects'
 import type { WorkspaceChange } from './project-storage'
 import { nextStreetNumber, StreetDraftPanel, streetDraftFromRows, streetRows } from './street-draft'
 import type { StreetDraft } from './street-draft'
@@ -38,7 +42,7 @@ function ToolButton({ icon: Icon, label, action, active, disabled }: { icon: Luc
 
 type EditorProps = {
   report: ReturnType<typeof useErrors>['report']; libraryHost: HTMLDivElement | null; library: Workspace['library']
-  floor: Floor; blockName: string; showInspector: boolean; light: boolean; grid: boolean; visible: boolean[]
+  warehouse: Warehouse; floor: Floor; blockName: string; showInspector: boolean; light: boolean; grid: boolean; visible: boolean[]
   toggleLight: () => void; toggleGrid: () => void; showRows: () => void; showInspectorPanel: () => void
   refresh: () => Promise<Workspace>
   change: (update: WorkspaceChange) => Promise<Workspace>
@@ -53,7 +57,7 @@ function equalRows(left: RackRow[], right: RackRow[]) {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
-export function GeometryEditor({ refresh, report, libraryHost, library, floor: incoming, blockName, showInspector, light, grid, visible, toggleLight, toggleGrid, showRows, showInspectorPanel, change, draftName, clearDraftName, onDirtyChange, exported, viewing, setViewing }: EditorProps) {
+export function GeometryEditor({ refresh, report, libraryHost, library, floor: incoming, warehouse, blockName, showInspector, light, grid, visible, toggleLight, toggleGrid, showRows, showInspectorPanel, change, draftName, clearDraftName, onDirtyChange, exported, viewing, setViewing }: EditorProps) {
   const [snapshot, setSnapshot] = useState(incoming)
   const floor = viewing ? incoming : snapshot
   const storedRows = useMemo(() => floor.layout.kind === 'geometry' ? asStreets(floor.layout.rows) : [], [floor.layout])
@@ -129,7 +133,14 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
   const streetPreview = useMemo(() => {
     if (!streetDraft) return undefined
     let index = 0
-    try { return streetRows(streetDraft, rows, () => 'preview:' + index++, floor) } catch { return undefined }
+    try {
+      const shape = streetRows(streetDraft, rows, () => 'preview:' + index++, floor)
+      if (!streetDraft.autoCopy) return shape
+      let position
+      try { [position] = copyPositions(shape,rows,floor,Number(streetDraft.copies ?? '1'),true,streetDraft.otherFloor) }
+      catch { [position] = copyPositions(shape,rows,floor,1,true,streetDraft.otherFloor) }
+      return translated(shape,position)
+    } catch { return undefined }
   }, [streetDraft, rows, floor])
 
 
@@ -153,22 +164,20 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
     setStreetDraft(draft); showInspectorPanel()
   }
 
-  function pasteStreet(source: RackRow[]) {
+  function pasteStreet(source: RackRow[], otherFloor = !rows.some(r => r.street && r.street.id===source[0]?.street?.id)) {
     const draft = streetDraftFromRows(source, rows, true)
     if (!draft) return
     cancelEdit()
-    // Keep an out-of-bounds proposal movable instead of silently committing a copy.
-    setStreetDraft(draft); showInspectorPanel(); showRows()
+    const origin=streetAxis(source)!.start
+    setStreetDraft({...draft, autoCopy:true, copies:'1', otherFloor, x:formatMetres(origin.x,false), y:formatMetres(origin.y,false),
+      ...(otherFloor && {number:String(nextStreetNumber(rows))})})
+    showInspectorPanel(); showRows()
   }
 
   function cloneStreet(moved: RackRow[]) {
     const draft = streetDraftFromRows(moved, rows, true)
     if (!draft) return
-    const clones = moved.map(row => ({
-      ...row, id: newId(), name: ('Улица ' + draft.number) + (row.street?.odd ? ' · Н' : ' · Ч'),
-      sections: row.sections.map(section => ({ ...section, id: newId() })),
-      street: row.street && { ...row.street, id: draft.id, name: 'Улица ' + draft.number },
-    }))
+    const clones = duplicateStreet(moved, 'Улица ' + draft.number, draft.id, newId)
     if (commit([...rows, ...clones])) select(clones.map(row => row.id))
   }
 
@@ -184,6 +193,7 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
         const match = findFloor(data.warehouses, floor.id)
         if (!match || match.floor.layout.kind !== 'geometry') throw new Error('Этот этаж был удалён.')
         checkVersion(replay ?? floor, match.floor)
+        const previousBytes = projectByteLength(match.warehouse)
         match.floor.layout.rows = replay ? replayRows(storedRows, after, asStreets(match.floor.layout.rows)) : after
         if (draftName && draftName !== floor.name) {
           if (replay && match.floor.name !== floor.name && match.floor.name !== draftName) throw Error('Имя этажа изменено в обеих вкладках.')
@@ -191,6 +201,7 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
         }
         touch(match.warehouse, match.block, match.floor)
         validateWarehouse(match.warehouse)
+        checkProjectEditSize(previousBytes, projectByteLength(match.warehouse))
         return data
       })
       return true
@@ -234,7 +245,7 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
   function updateDraft(patch: Partial<RowRectangle>, done: boolean) {
     if (busy) return
     if (zone && patch.xM !== undefined && patch.yM !== undefined) {
-      const item: RackRow = { id: newId(), name: zone.name, zoneIcon: zone.icon, angle: 0, depthM: zone.widthM,
+      const item: RackRow = { id: newId(), name: zone.name, zoneIcon: zone.icon, ...(zone.color && {zoneColor:zone.color}), angle: 0, depthM: zone.widthM,
         xM: patch.xM, yM: patch.yM, sections: [{ id: newId(), lengthM: zone.lengthM }] }
       if (commit([...rows, item])) select([item.id])
       setZone(undefined)
@@ -244,7 +255,7 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
         width: formatMetres(Math.ceil(Math.round(patch.lengthM * 1000) / Math.max(1, Number(streetDraft.count))) / 1000, false),
       } : {}
       setStreetDraft(current => current && {
-        ...current, neighbour: '', angle: String(streetPreview?.[0]?.angle ?? current.angle),
+        ...current, autoCopy:false, neighbour: '', angle: String(streetPreview?.[0]?.angle ?? current.angle),
         ...rectangle, wall: undefined, x: patch.xM === undefined ? current.x : formatMetres(patch.xM, false),
         y: patch.yM === undefined ? current.y : formatMetres(patch.yM, false),
       })
@@ -272,6 +283,25 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
     catch (failure) { setError(failure instanceof Error ? failure.message : 'Проверьте параметры улицы.'); return }
     if (rows.some(row => row.street && row.street.id !== streetDraft.id && streetNumber(row.street.name) === Number(streetDraft.number))) {
       setError('Улица с таким номером уже существует.'); return
+    }
+    if (streetDraft.copying) {
+      try {
+        // Include current unsaved rows and the entire warehouse in the backup budget.
+        // Clone metadata only; never modify the original floor or incoming workspace.
+        const candidate = (nextRows: RackRow[]): Warehouse => ({
+          ...warehouse, blocks: warehouse.blocks.map(block => ({
+            ...block, floors: block.floors.map(item => item.id === floor.id && item.layout.kind === 'geometry'
+              ? { ...item, name: draftName ?? item.name, layout: { ...item.layout, rows: nextRows } } : item),
+          })),
+        })
+        const remainingBytes = maxProjectBytes - projectByteLength(candidate(rows))
+        const batch = makeStreetCopies(pair, rows, floor, Number(streetDraft.copies ?? '1'), Boolean(streetDraft.autoCopy), newId, streetDraft.otherFloor, remainingBytes)
+        const after = [...rows, ...batch.flat()]
+        checkProjectSize(projectByteLength(candidate(after)))
+        if (!commit(after)) return
+        setStreetDraft(undefined); setTool('select'); select(batch.at(-1)!.map(r=>r.id))
+      } catch (e) { report(e instanceof Error ? e.message : 'Не удалось создать копии.',()=>document.querySelector<HTMLInputElement>('.street-panel input[type="number"]')?.focus()) }
+      return
     }
     if (!await commit([...rows.filter(row => row.street?.id !== streetDraft.id), ...pair])) return
     setStreetDraft(undefined); setTool('select'); select(pair.map(row => row.id))
@@ -428,7 +458,8 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
         {exported ? 'Чертёж экспортирован' : tool === 'rectangle' ? 'Протяните между противоположными углами улицы' : tool === 'place' ? zone ? 'Укажите левый нижний угол зоны · Esc для отмены' : 'Укажите начало улицы' : tool === 'box' ? 'Протяните рамку вокруг объектов' : 'Выберите две точки на плане'}
       </div>}
     </section>
-    {streetDraft && showInspector ? <StreetDraftPanel draft={streetDraft} rows={rows} preview={streetPreview} busy={busy}
+    {streetDraft && showInspector ? <StreetDraftPanel draft={streetDraft} sourcePicker={(!streetDraft.original || streetDraft.copying) && <FloorStreetPicker
+      warehouse={warehouse} current={floor.id} choose={source=>pasteStreet(source,true)}/>} rows={rows} preview={streetPreview} busy={busy}
       onChange={draft => { setStreetDraft(draft); if (tool === 'rectangle' && draft.mode === 'both') setTool('select') }} close={cancelEdit} save={() => void submitStreet()}
       sketch={() => setTool('rectangle')} pick={() => setTool('place')}/>
     : showInspector && viewing ? <aside className="inspector geometry-inspector"><div className="panel-title">Детализация</div></aside>
@@ -446,7 +477,11 @@ export function GeometryEditor({ refresh, report, libraryHost, library, floor: i
       {pickedSections.length > 1 && <div className="properties"><h2>Выбрано стеллажей · {pickedSections.length}</h2>
         <button className="outline danger" type="button" onClick={removeSection}><Trash2 size={14}/> Удалить выбранные стеллажи</button>
       </div>}
-      {current?.zoneIcon && <div className="properties">{formatMetres(rowLength(current))} × {formatMetres(current.depthM)} м</div>}
+      {current?.zoneIcon && <div className="properties">{formatMetres(rowLength(current))} × {formatMetres(current.depthM)} м
+        <PlacedZoneColor key={current.id+':'+(current.zoneColor ?? '')} color={current.zoneColor} save={color=>{
+          commit(rows.map(r=>r.id===current.id ? {...r,zoneColor:color} : r))
+        }}/>
+      </div>}
       {current?.street && pickedSections.length <= 1 && <div className="properties geometry-properties">
         <h2>Секции · {current.sections.filter(item => !item.removed).length}</h2>
         <label className="geometry-field">Выбрать секцию

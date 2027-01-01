@@ -7,7 +7,7 @@ export type FloorLayout = { kind: 'geometry'; origin: Origin; rows: RackRow[] } 
 export type Floor = { revision?: string; id: string; name: string; lengthM: number; widthM: number; layout: FloorLayout }
 export type Block = { revision?: string; id: string; name: string; floors: Floor[] }
 export type Warehouse = { revision?: string; id: string; code: string; name: string; updatedAt: string; blocks: Block[]; lastFloorId?: string }
-export type ZoneTemplate = { revision?: string; id: string; name: string; icon: string; lengthM: number; widthM: number }
+export type ZoneTemplate = { revision?: string; id: string; name: string; icon: string; color?: string; lengthM: number; widthM: number }
 export type Workspace = { library?: { folders: { revision?: string; id: string; name: string }[]; zones: ZoneTemplate[] }; version: 3; warehouses: Warehouse[]; activeFloorId?: string }
 
 import { defaultDimensions } from './project-validation'

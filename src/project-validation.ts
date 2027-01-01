@@ -1,7 +1,10 @@
+import { checkProjectSize, serializeProject } from './project-format'
+import { isZoneColor } from './zone-color'
 import { zoneIcons } from './zone-icons'
 import { asStreets, groupStreets, isMillimetre, rowPoint, maxSectionsPerRow, rowLength, rowWithin, validDimension, streetLimit, streetNumber, rowConflicts } from './geometry'
 import type { RackRow } from './geometry'
 import type { Floor, Warehouse, Workspace } from './projects'
+export { checkProjectSize, maxProjectBytes } from './project-format'
 
 export function migrateLegacyRows(rows: RackRow[], reserved?: Set<string>) {
   return asStreets(rows, reserved)
@@ -21,14 +24,8 @@ function asText(value: unknown, limit: number) {
 }
 
 export const defaultDimensions = { lengthM: 48, widthM: 25.8 }
-export const maxProjectBytes = 32 * 1024 * 1024
-
-export function checkProjectSize(bytes: number) {
-  if (bytes > maxProjectBytes) throw new Error('Файл проекта превышает 32 МиБ. Обмен таким файлом невозможен.')
-}
-
 export function projectFile(warehouse: Warehouse) {
-  const contents = JSON.stringify({ version: 4, warehouse }, (key, value) => key === 'revision' ? undefined : value)
+  const contents = serializeProject(warehouse)
   // Validate the actual serialized representation before offering a backup.
   parseProjectFile(contents)
   return contents
@@ -146,6 +143,11 @@ function decodeWarehouse(value: unknown, version: 1 | 2 | 3 | 4, at: (field: str
           const icon = asText(row.zoneIcon, 60)
           if (!Object.hasOwn(zoneIcons, icon) || row.street || sections.length !== 1 || sections[0].removed || sections[0].depthM || angle !== 0) throw new Error('Некорректная зона.')
           result.zoneIcon = icon
+        }
+        if (row.zoneColor !== undefined) {
+          at(path + '.zoneColor')
+          if (!result.zoneIcon || !isZoneColor(row.zoneColor)) throw Error('Некорректный RGB-цвет зоны.')
+          result.zoneColor = row.zoneColor.toLowerCase()
         }
         at(path + '.reverse')
         if (row.reverse === true) result.reverse = true

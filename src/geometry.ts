@@ -3,7 +3,7 @@ export type Bounds = { minX: number; minY: number; maxX: number; maxY: number }
 export type Section = { id: string; lengthM: number; depthM?: number; removed?: true }
 export type StreetMode = "both" | "odd" | "even" | "continuous"
 export type StreetSide = { mode?: StreetMode; id: string; name: string; side: 'left' | 'right'; odd: boolean; gapM: number; betweenM: number }
-export type RackRow = { zoneIcon?: string; id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide; parity?: 'odd' | 'even'; reverse?: true }
+export type RackRow = { zoneIcon?: string; zoneColor?: string; id: string; name: string; xM: number; yM: number; depthM: number; angle: number; sections: Section[]; street?: StreetSide; parity?: 'odd' | 'even'; reverse?: true }
 
 export const maxSectionsPerRow = 5000
 export const mm = (value: number) => Math.round(value * 1000)
@@ -258,7 +258,7 @@ export function createStreet(input: {
     const { id, name, xM, yM, angle, depthM, mode } = input
     return [{ id: newId(), name, xM, yM, angle, depthM, ...(input.reverse ? { reverse: true as const } : {}),
       sections: distributeSections(input.rectangleM ?? mm(input.unitM) * input.count / 1000, input.count, [], newId),
-      street: { id, name, mode, side: 'left', odd: mode === 'odd', gapM: 0, betweenM: 0 } }]
+      street: { id, name, mode, side: 'left', odd: mode === 'odd', gapM: 0, betweenM: input.betweenM } }]
   }
   return (['left', 'right'] as const).map(side => {
     const odd = (side === 'left') === input.oddOnLeft
